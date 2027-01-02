@@ -13,420 +13,179 @@ This is an early-stage project designed for a single user with a password (see
 
 ## Features
 
-- **Browse**: Inbox and Library album grids with cover art, a sort menu in the
-  top bar, search, an audio player, and a tag editor. "Recently added" sorts
-  newest files first in the Inbox, and most recently imported first in the
-  Library (the import timestamp is stored in the Library database, so tag edits
-  and file moves don't change it)—or in the Inbox's order when **Use the files'
-  date as date added** is enabled in Inbox setup. The player starts at full
-  volume and then remembers the last volume set in that browser. The sidebar
-  filters albums by tag: pick a tag such as Genre from the dropdown, search its
-  values, and check the ones to display. Multiple checked values within one tag
-  broaden the filter (OR), values across different tags narrow it (AND), and
-  multi-value tags (split using Library setup's separator and name-splitting
-  phrases; see below) list each value individually. **None** (listed last)
-  matches albums with no value for that tag (Album artist and Year use the
-  grid's displayed values, so an album without an `ALBUMARTIST` tag appears
-  under its track artist). The sidebar also filters by Collection and by **Needs
-  attention**, which lists missing requirements: each tag required by rules or
-  the folder structure (evaluated after autofill in the Inbox), required album
-  art by name, and **Incomplete** for albums with gaps in their track or disc
-  numbering (**None** matches albums with nothing missing). When a Needs
-  attention filter is active, album cards show what is missing. **Incomplete**
-  flags missing track numbers below the highest present track number (or up to
-  the track total) and missing discs below the highest present disc number.
-  Discs beyond the highest present disc aren't flagged as missing because disc
-  totals often include a bonus DVD or Blu-ray, and albums containing any
-  unnumbered track aren't flagged as incomplete (since an unnumbered track could
-  belong to any gap). A track total for the whole album, stored on every disc,
-  isn't taken for the total of each disc. If tracks disagree on the total, the
-  lowest possible one counts. The album page shows missing track numbers inline
-  in the tracklist (placed between discs when numbering runs continuously across
-  discs and tags don't identify which disc a gap belongs to). This check runs
-  locally without MusicBrainz; Smart suggestions (below) separately list tracks
-  on a MusicBrainz release that are missing from the album.
-- **Tag editor** (open via **Edit tags** on a Library album, or **Import** on an
-  Inbox album when Smart suggestions are off; see Import): displays album-wide
-  fields (album, album artist, date, genre) and per-track fields (track number,
-  disc number, title, artist) up front—plus Collection on Library albums (see
-  Collections). **Show all tags** expands every other tag on the album, grouped
-  as in Library setup, and **Add a tag** adds tags not yet present. Album-wide
-  fields show the shared value across all tracks; when tracks differ, the field
-  says so, typing updates every track, and **Per track** switches to per-track
-  editing. Date displays the raw tag text (`2010.08.25` remains
-  unchanged unless edited). Multi-value tags are shown joined by Library setup's
-  separator. Read-only tags preserved unchanged on save include unrecognized
-  tags (`TITLE_JP`, `CDTOC`, etc.), binary or description-keyed tags (such as
-  iTunes `COMM:iTunNORM`), and secondary tag blocks on a file (such as ID3v2
-  inside a FLAC, or `RIFF INFO · IXYZ` alongside ID3v2 in a WAV). `TRACKNUM` (a
-  legacy track-number tag) is removed when saving a file that already has a
-  standard track number. Edits are written back under the tag key already used
-  by the file; any value the format would drop (such as an MP4 compilation flag
-  set to `"yes"`), or any tag unsupported by one of the album's files, rejects
-  the save before modifying any file. `GET /api/albums/{id}/tags` returns each
-  track's values by tag kind along with read-only tags; saves can send any tag
-  kind per track via `kinds`, or for every track via `album_kinds`.
-  In the Library, saving relocates every file in the album to match Library
-  setup's current folder structure using the saved tags (edited or not):
-  changing a title renames the file, changing the album title (or any tag used
-  in folder names) moves the album's files to the new folder, and albums
-  imported under an older template move to match the current one. Saving a new
-  folder structure does not move existing files automatically; **Move files to
-  match** below it in Library setup (`POST /api/library/restructure` with `{}`)
-  moves every non-conforming album the same way saving each album would, and
-  lists any albums that couldn't be moved along with the reason (one whose new
-  folder another album was still in moves when you run it again). When all tracks
-  in a folder move to the same destination folder, cover images move with them
-  unless the file name already exists there or other audio files remain behind.
-  Disc folders that merge into one folder leave one copy of identical covers.
-  Empty folders are deleted. A Library album folder should contain only what
-  import placed there (its tracks and cover art); a save that would leave other
-  files behind in a vacated folder is rejected. Moved tracks retain their IDs
-  and import dates, so clients referencing a track at its previous path still
-  find it. The Library must reside on a local case-sensitive filesystem (ext4,
-  btrfs, or NTFS as mounted on Linux), not a network share or FAT. A save is
-  rejected before any file is written if the folder structure can't produce
-  valid paths: an empty title, two tracks mapping to the same path, an existing
-  file at the target path or blocking a directory, or a symlinked track or
-  folder. If some files fail to move after tags are written (for example,
-  because the disk doesn't support it), all moved files are rolled back and an
-  error is reported. Moves are recorded in the Library database before
-  execution, and any moves not yet re-indexed if `coversyncd` stops unexpectedly
-  are rolled back by the next scan or move. While a file can't be put back
-  (another one is in its place, say), scans and moves wait for it; saves without
-  a move, imports, and deletes don't.
-  A save is rejected before writing anything if the album changed after the
-  editor loaded it—whether saved from another browser or app, or modified,
-  added, or removed on disk and detected by a scan. The editor then displays a
-  notice that the album was modified elsewhere, as it does in real time while
-  you're editing (see Live updates). Your edits stay visible but can't be saved:
-  **Reload** discards them and shows the album as it is now. An album without
-  unsaved edits just updates. API clients get the same conflict check by sending
-  back the album's `version`, which is required, along with track IDs and paths
-  in `PUT /api/albums/{id}/tags`, receiving HTTP 409 with the current album
-  state on a mismatch. The `album_changed` event includes the album's new
-  `version`.
-- **Library setup**: configures required tags, album art rules (external cover
-  file, embedded art, or both; required or optional; and the cover file name),
-  and the folder structure template, such as
-  `{album_artist}/{year} - {album}/{track_number} - {title}`. `{track_number}`
-  is zero-padded and the file extension is appended automatically. Multi-value
-  tags (album artists, genres; see Multiple values) expand to their first value
-  only, so `{album_artist}` for `Ado;Eve` resolves to `Ado`.
-  `{album:40}` truncates a value to at most 40 characters, breaking at a nearby
-  word boundary when possible. Conditionals use Jinja-style `{% if … %}` / `{%
-  elif … %}` / `{% else %}` / `{% endif %}` blocks, which can span multiple
-  lines and folders (`/`) and be nested. Conditions support tag presence
-  (`collection`), exact equality/inequality (`collection == "Soundtracks"`,
-  `collection != "Live"`), membership (`collection in ("Anime", "Games")`, `not
-  in`), boolean operators (`and`, `or`, `not`, `(…)`), and the album flags
-  `multi_disc` and `single`. An album has one disc when its disc total is 1, or
-  when it has neither a disc number nor a total; it's a single when its track
-  total is 1, too. Totals come from their own tags or from a number like `2/3`.
-  A quoted value ends at the next quote of the same kind and can't contain `%}`.
-  For multi-value tags, `==` and `in` match if any split value matches, and an
-  absent tag satisfies `!=` and `not in`. Newlines and indentation around line
-  breaks are ignored, while inline spaces are preserved. Reusable segments can
-  be declared at the top with `{% set name = … %}` or `{% set name %}…{% endset
-  %}` and referenced as `{name}`, which wins over a tag of that name; they take
-  no length limit and can't be used in conditions or inside `< >`. `< >` marks
-  optional segments: a segment inside `< >` is omitted when any contained
-  variable is empty, when it contains `{disc_number}` on a single-disc album, or
-  when it contains `{track_number}` on a single. A folder segment containing
-  only omitted parts and whitespace is dropped (earlier versions turned
-  whitespace between two omitted parts into `_`, so re-applying the structure to
-  existing files can move them up one folder). The default template,
-  `{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}`, names
-  files `2-05 - Title`, `05 - Title`, or `Title`; `<Disc {disc_number}>/`
-  creates disc subfolders only for multi-disc albums. Generated paths are safe
-  for Windows, SMB shares, and FAT32/exFAT cards: `/ \ : * ? " < > |` are
-  replaced in tag values and disallowed in template text, Windows reserved names
-  (`CON`, `NUL`, `COM1`, etc.) and file names starting with `.` (which scans
-  skip) get a leading `_`, trailing dots and spaces are stripped, and names are
-  cut to 180 bytes, not counting the file extension. Tags referenced on the
-  template branch an album takes (outside `< >`, other than `{collection}`) are
-  automatically required on import. Rules and the Library index are stored
-  inside the Library folder itself (see
-  [Moving the Library](#moving-the-library)).
-- **Multiple values** (Library setup): configures the separator joining multiple
-  values of a tag (`;` by default) and phrases that join names (`feat.`, `ft.`,
-  `featuring`, and `(CV` by default). A separator inside brackets doesn't split
-  the value: `Unit (A;B);Eve` is `Unit (A;B)` and `Eve`. In artist, album
-  artist, composer, and other person-name tags (excluding sort names), any
-  configured phrase between two names is replaced with the separator both on
-  import and in MusicBrainz suggestions: `Ado feat. Eve` becomes `Ado;Eve`, and
-  `Hoshizora Rin (CV. Iida Riho)` becomes `Hoshizora Rin;Iida Riho`. Matching
-  ignores case and full-width forms, consumes a `:` or `.` immediately following
-  a phrase, strips enclosing brackets when a phrase starts with an opening
-  bracket (so a `(` phrase paired with `,` turns `Unit (A, B)` into `Unit;A;B`),
-  and splits only between two names in the same value—never inside a word
-  (accented letters count as word characters; Chinese, Japanese, and Korean
-  don't require spaces). When a file stores multiple entries for the same tag
-  (for example, two `ARTIST` comments), all entries are read together when one
-  splits so no values are lost. Values typed manually in the import dialog are
-  written verbatim; the dialog indicates which tags were split. Sidebar filters
-  also split names at these phrases, so individual artists can be filtered in
-  the Inbox too.
-- **Substitutions** (Library setup): regular expressions applied to selected
-  tags using vim-style syntax: `s/pattern/replacement/flags` (any ASCII
-  punctuation except `\` can be used in place of `/`). Patterns are Perl-style,
-  like vim's `\v` (`(a|b)+`, `\d{4}`, `\b`), without look-around or
-  back-references. Flags are `g` (replace all matches instead of only the first)
-  and `i` (case-insensitive). In replacements, `&` and `\0` insert the full
-  match, `\1`–`\9` insert capture groups, `\u`/`\l` change the case of the next
-  character, and `\U`/`\L` change case up to `\E`. Rules run in order after name
-  splitting, both on imported tags (the import dialog notes which tags were
-  modified; manually typed values remain unchanged) and on MusicBrainz
-  suggestions. Multi-value tags (names, genres, release types, MusicBrainz
-  artist IDs) have rules applied to each value independently; single-value tags
-  are transformed as a whole. When a file stores a multi-value tag across
-  multiple entries (for example, two `ARTISTS` comments), all entries are read
-  together when a rule modifies it so none are lost; for single-value tags, only
-  the first value is read, and a matching rule replaces any duplicate entries
-  (matching manual edits in the import dialog). For example, `s/ \(Live\)$//` on
-  title turns `Song (Live)` into `Song`, and `s/^(.+), The$/The \1/` on artist
-  turns `Beatles, The` into `The Beatles`. Rules that would leave a tag empty
-  are skipped, and suggestions made invalid by a rule (such as an invalid date)
-  aren't offered.
-- **Collections** (Library › Custom tags): named groups of albums (for example,
-  all albums in a franchise). The import dialog offers them per album,
-  defaulting to the album's existing collection. An album without one defaults
-  to the collection last selected (or imported with) in that browser if it still
-  exists in Library setup, or **None** otherwise. The chosen collection is
-  written to the files' `COLLECTION` tag (a Vorbis comment, an ID3v2 `TXXX`
-  frame, or an MP4 `----:com.apple.iTunes` atom). A Library album's tag editor
-  includes a Collection dropdown with the configured options (plus any
-  collection already present on its tracks); saving a different collection moves
-  the album's files according to the folder structure. Collections are selected
-  from the list rather than typed free-form. In folder templates, `{collection}`
-  is always optional: `{collection}/{album_artist}/{album}/…` places uncollected
-  albums directly under `{album_artist}`.
-- **Custom tags** (Library › Custom tags): user-defined free-text tags, storing
-  one value either per album or per track. A tag named `Anime Series` becomes
-  the folder template variable `{anime_series}` and the file tag `ANIME_SERIES`
-  (a Vorbis comment, an ID3v2 `TXXX` frame, or an MP4 `----:com.apple.iTunes`
-  atom); renaming the label keeps both unchanged. Initial names must start with
-  and contain ASCII letters to derive the variable and tag key. Custom tags
-  appear under **Custom** directly below Core in Library setup's Rules; they can
-  be marked required, used in folder structures (including device templates) and
-  substitutions, sorted and filtered by, and edited in both the single-album and
-  batch tag editors. Adding or removing a custom tag re-reads files on rescan so
-  existing values appear automatically.
-- **Hide tracks** (Library setup): case-insensitive regular expressions
-  (by default `\boff[\s-]*vocal\b` and `\binstrumental\b`) matched against
-  Library track titles. When enabled, matching tracks on an album that also has
-  non-matching tracks are left out of its track count, duration, filters,
-  search, and playback, and are removed from synced devices; the files stay in
-  the Library folder, and albums where every track matches stay fully visible.
-  An album sheet can reveal its hidden tracks, and turning the rule off shows
-  them everywhere again.
-- **Import** (click **Import** on an Inbox album, or right-click it): Inbox
-  files are read-only, so tag edits are applied while importing into the
-  Library. With Smart suggestions off, Import opens the album's tag editor and
-  writes edits to the Library copy; with Smart suggestions on, the import dialog
-  presents MusicBrainz tag suggestions instead. coversync then validates the
-  configured rules and required template tags, prompts for any missing fields
-  (and the collection, if collections are defined), and copies or moves the
-  files into place with the new tags and art. Original files are never modified:
-  in Copy mode they are hidden from the Inbox afterward, and in Move mode they
-  leave the Inbox once the new files are safely on disk. They go to Inbox
-  setup's trash folder and stay there for its retention period, so the import
-  can be undone; without a trash folder, they are deleted. If the trash folder
-  can't take them, they are kept and hidden as in Copy mode, and a notice says
-  so. A read-only original produces a writable copy in the Library.
-  Unrecognized tags (`TITLE_JP`, `CDTOC`, ripper-specific tags) are preserved as
-  is, along with FLAC/Ogg ratings and the file's vendor string. Recognized tags
-  are written in coversync's standard format: `ORGANIZATION` as `LABEL`,
-  `TOTALTRACKS` as `TRACKTOTAL`, `TRACKNUMBER=01/12` as `TRACKNUMBER=1` and
-  `TRACKTOTAL=12`, and ID3v2 tags as version 2.4. If a file contains tags that
-  can't be written back intact (for example, a compressed or encrypted ID3v2
-  frame), the file is left untouched and the import reports the reason. Tag
-  editor saves behave the same way. An MP3's chapters by byte position, seek
-  index and second table of contents aren't checked: they can be wrong or
-  missing after a save. FLAC is the Library's only lossless format:
-  WAV, AIFF, WavPack, Monkey's Audio, and ALAC files are converted to FLAC on
-  import using `ffmpeg`, and kept only if the decoded audio matches the original
-  sample-for-sample (floating-point or 32-bit audio that FLAC can't represent
-  losslessly, files with more than one audio stream, and files `ffmpeg` can't
-  decode cleanly are rejected). Tags carry over as far as Vorbis comments
-  support them (tags without a `lofty` key aren't copied), and the dialog lists
-  which tracks will be converted. coversync never writes APE tags (because
-  `lofty` can truncate audio when rewriting them): Musepack and hybrid WavPack
-  files (whose correction files `ffmpeg` can't read) can't be imported, WavPack
-  and Monkey's Audio files already in the Library can't be edited, and APE tags
-  on MP3 files (such as ReplayGain from MP3Gain) are left untouched.
-- **Undo import**: a Library album shows **Undo import** on its detail sheet as
-  long as all of its tracks are still the imported copies and their originals
-  are still there: hidden in the Inbox after a Copy import (**Unhide all**
-  clears the copy tracking), or in the trash folder after a Move import, until
-  its retention period ends. Undo still works after tag saves move tracks, but not after the
-  Library folder itself has been moved. Undo deletes the album's files from the
-  Library along with any edits made there. If a folder is left containing only
-  the cover file, that cover file is deleted too, and empty folders are removed;
-  any other files (such as booklet scans) remain in place. The untouched
-  originals reappear in the Inbox, moved back from the trash folder to where they
-  were if necessary. Undo is blocked if any original is missing, since the
-  Library then holds the only copy, or if another file has taken its place in
-  the Inbox. Albums imported before this feature existed, or whose originals
-  Move mode deleted for lack of a trash folder, can't be undone.
-- **Undo last save**: a Library album shows **Undo last save** on its detail
-  sheet (**Undo last move** if its files were only moved) after its tags were
-  edited or **Move files to match** moved it. Undo puts the album's tracks back
-  exactly as they were before that save: tags, embedded art, names, folders, and
-  dates. Cover images beside them move back with the album, as in a save; one
-  that went into an album folder still in use stays there. Undoing again steps
-  back through earlier saves. The toast shown after editing one or more albums,
-  or after Move files to match, has an **Undo** that takes back all of them.
-  Saves are kept for Inbox setup's trash retention period (30 days by default),
-  with or without a trash folder. Only the parts of a file that a save replaced
-  are stored, in the Library's database: a few kilobytes per track, plus the
-  size of its embedded cover in Ogg, Opus, and M4A files. A file is stored
-  whole when its audio can't be matched up with the saved file's, as when an Ogg
-  or Opus file's tags take up another number of pages. A save can't be undone
-  once any of its files has been changed outside coversync, and an undo can't be
-  undone. Paired devices sync the result like any other edit.
-- **Delete** (right-click an album in the Inbox or Library; with multiple
-  selected, click **Delete N selected** on any of them): executes immediately
-  with no confirmation prompt. The album's tracks are removed, along with any of
-  its folders that contain no other audio files (neither another album's tracks
-  nor hidden Inbox files), including cover art, booklet scans, and logs; folders
-  shared with another album keep everything except this album's tracks. The
-  Inbox, uploads, and Library root folders are never deleted, and empty parent
-  folders above the album are removed. When a **trash folder** is set in Inbox
-  setup, deleted files move there instead—one folder per album keeping its
-  original name (deduplicated as `Name (2)` if needed), copied across
-  filesystems when necessary; move it back to restore the album. coversync
-  purges trashed albums older than Inbox setup's retention period (30 days by
-  default), checking at startup and hourly, and never touches anything else in
-  that folder: trashed albums include a `.coversync-trash` file recording when
-  they were deleted. Without a trash folder configured, files are permanently
-  deleted. A Library album's Copy-mode Inbox originals remain hidden, and paired
-  devices remove the album on their next sync. The trash folder must be separate
-  from the Inbox, uploads, and Library folders; albums left in an old trash
-  folder stay there if you change the path.
-- **Importing several albums**: use **Select** in the Inbox's top bar, an
-  album's context menu, or Ctrl/⌘-click or Shift-click to select albums.
-  Ctrl/⌘+A selects all visible albums, and Esc exits selection mode. The
-  selection bar shows the total count (including selected albums hidden by
-  active search or filters), and **Import N** steps through them in Inbox order.
-  Each album opens in the import dialog (with Smart suggestions off, it shows
-  fields for missing tags, collection, and art; import an album individually to
-  edit all of its tags), with a strip of covers indicating each album's status:
-  looking up, needs input, importing, imported, skipped, or failed. **Import &
-  next** runs the import in the background (the page warns before you leave
-  while imports are in progress) and advances to the next album, **Skip** leaves
-  the album in the Inbox, and Alt+←/→ moves between albums without deciding.
-  Lookups run ahead one at a time, prioritizing the current album. The
-  suggestions quick-selection option (**Select all**, **Empty tags only**,
-  **None**) carries over to the next album, as does the selected collection (see
-  Collections). Quick-selection options apply only to releases matching the
-  album's exact track count where every track pairs, like the default selections. **Stop** ends the
-  batch while keeping the remaining albums selected. A summary lists each
-  album's outcome with **Retry** for failed imports.
-- **Editing several albums**: use **Select** in the Library's top bar, an
-  album's context menu, or Ctrl/⌘-click or Shift-click to select albums, just as
-  in the Inbox. **Collection ▾** assigns them to a collection (or **None**) in
-  one step; on phones, this button is omitted from the bar and placed inside
-  **Edit tags…**. **Edit tags…** sets Collection, Album artist, Genre, and
-  custom album tags on every track of each selected album: each field shows how
-  many albums share each value, and leaving a field unchanged keeps each album's
-  value. The dialog prevents clearing tags required by rules or by every
-  template branch, including setting a required Collection to None; each
-  individual save also checks the requirements for that album's specific branch.
-  Albums are saved sequentially using the same checks as the single-album tag
-  editor (albums changed elsewhere since their tags were loaded aren't saved),
-  and albums that already match the requested values are left untouched. The
-  selection clears once saves begin; queued cards appear dimmed and a toast
-  tracks progress (the page warns before you leave while saves are in progress).
-  Albums that couldn't be saved as requested (failed, or saved but not moved)
-  are listed via the toast's **Show** link, once no other dialog is open; the
-  toast stays until its links are used or it is dismissed. **Select these**
-  re-selects failed albums so you can retry them.
-- **Inbox setup**: configures Copy or Move mode; **Use the files' date as date
-  added**, which uses an album's Inbox date (its newest file's modification
-  time) as its Library date added instead of the import timestamp so Recently
-  added keeps the Inbox's order (the import dialog displays the date it will
-  use); autofill for
-  empty tags that can be inferred safely (album artist from artist, track
-  numbers from file names, etc.); the uploads folder (see
-  [Uploading albums](#uploading-albums)); and the trash folder for deleted
-  albums and the originals of Move imports, along with retention days (see
-  Delete).
-- **Uploads**: drag and drop album folders or files onto the Inbox, or use the
-  Upload button in the top bar, to upload them to the server's uploads folder
-  and index them in the Inbox while preserving subfolders such as `CD1/` and
-  `CD2/`. An upload panel shows each upload's progress with **Cancel**, and
-  **Show** once the album appears in the Inbox (see
-  [Uploading albums](#uploading-albums)). The desktop app uploads the same way;
-  `tools/upload.py` uploads folders from a terminal.
-- **Smart suggestions** (optional): looks up albums on MusicBrainz using
-  Chromaprint fingerprints on AcoustID when available, falling back to tagged
-  barcode/UPC and ISRCs or album title and artist. Artists credited under
-  another name on MusicBrainz (such as 汐れいら for "Ushio Reira") are matched
-  through sort names and aliases, with each name in a joint credit looked up
-  separately. Among releases matched by fingerprint, those
-  whose recordings credit the album's own artist rank first, so another artist's
-  cover merged by AcoustID doesn't win solely by matching the track count. A
-  release that credits none of the album's artists on paired tracks is flagged
-  in the dialog, with none of its suggestions checked by default. The dialog
-  offers selectable MusicBrainz tags (values for empty tags and corrections for
-  differing ones) and lists release tracks that weren't paired with any file in
-  the album (collapsing completely unpaired discs, such as a DVD, into a single
-  line) so you can see what is missing if it's that release. **Prefer English**
-  suggests romanized or English titles and artist names for releases in other
-  scripts, and **Family name first** writes Chinese, Japanese, and Korean names
-  that way. In the Release list, another release's title or artist is also
-  shown romanized when it matches the selected release's title, a track title, a
-  credit, or a credited artist (reusing the selected
-  release's readings rather than looking up each release separately). AcoustID
-  and MusicBrainz results are cached, so previously identified albums (such as
-  re-imports) only need fingerprinting; the dialog displays when the lookup was
-  run, and **Look up again** queries both services fresh. Lookups that find no
-  matches aren't cached and are retried each time.
-- **Appearance**: configures which sorts appear in the sort menu, which tags the
-  sidebar filters by (plus its Library group: Needs attention and Collection),
-  and cover size.
-  It also has the theme, which each browser keeps for itself: Default follows
-  the system's light or dark, and OLED is flat, on true black. The desktop app
-  keeps one for all its servers, and its own menus and pages have it too.
-- **Sync** (with the [Linux app](#desktop-app), the [sync agent](#sync-agent)
-  for desktops and laptops, and the [Android app](#android-app)): devices pair
-  with the server from Sync setup, each with its own
-  token (see [Pairing devices](#pairing-devices)), and are listed in the
-  sidebar's Sync section. Each device syncs the full Library using its own
-  settings in Sync setup: either the Library's folder structure or a custom one,
-  its audio files (the originals, or Opus at 128 to 256 kbit/s), its art
-  settings (external cover file and maximum cover width), and auto sync
-  conditions. If a custom structure uses a custom tag the Library no longer has,
-  the device's syncs stop with an error naming it. For a device that takes Opus, the server converts the Library's
-  FLACs with `ffmpeg` ahead of its syncs, on every core at low priority, and
-  keeps the results in the cache folder until no device uses them. Tags,
-  pictures, and gapless lengths are preserved, a tag edit reaches the device
-  without encoding again, and lossy files are sent as they are. The sync API
-  (`/api/sync/v1/`, types in `crates/coversync-protocol`) plans every sync on
-  the server: devices download new files concurrently by content hash and rename
-  moved files without maintaining a local database. Because the server tracks
-  what each device holds, routine syncs don't need to scan the device. Sync
-  setup displays each device's last sync, remaining changes, failed files, and
-  unrecognized files in its sync folder, along with **Sync now** and **Check
-  files**. The client sync engine (`crates/coversync-replica`), shared by all
-  clients, executes server plans into a local folder using concurrent downloads,
-  verifying hashes as data arrives, resuming interrupted transfers, and moving
-  each file into place only once complete.
-- **Live updates**: tag edits, imports, saved settings, and scans appear in all
-  other open browser tabs immediately without reloading. Updates arrive over the
-  daemon's event stream at `/api/events`; when the stream drops (for
-  example, while the daemon restarts), the page keeps reconnecting, and reloads
-  everything once it's back. The stream requires authentication like
-  the rest of the API and closes within 20 seconds after its session ends (on
-  sign-out or password reset); while signed out, the page waits and reconnects
-  after sign-in. In-progress tag edits are preserved: if the album changes
-  elsewhere while you're editing, the editor displays a notice with a reload
-  option (see Tag editor). Each visible coversync tab holds an open connection
-  for the event stream (tabs hidden for a few seconds release it). Over plain
-  HTTP/1.1, such as at <http://127.0.0.1:8770/>, browsers limit connections to
-  six per server across all tabs, so multiple visible tabs can block one
-  another; placing an HTTPS (HTTP/2) reverse proxy in front removes this limit.
+**Browse and play**
+
+- Album grids for the **Inbox** and the **Library**, with covers, search, a sort
+  menu, and a player. Changes show in every visible browser tab at once.
+- Filters in the sidebar for most tags, for Collection, and for **Needs
+  attention**: albums without a required tag or cover, or with gaps in their
+  track or disc numbers.
+- **Appearance** sets the cover size, what the sort menu and filters offer, and
+  the theme. Each browser keeps its own theme, and the desktop app has one for
+  all its servers: Default follows the system's light or dark, and OLED is flat,
+  on true black.
+
+**Import**
+
+- **Upload** albums by dropping folders or files on the Inbox, or with the
+  button in the top bar (see [Uploading albums](#uploading-albums)).
+- **Import** brings an album into the Library, named by your folder structure.
+  coversync asks for the tags your rules require. Select several albums to
+  import them one after another. With Smart suggestions off, importing a single
+  album opens the tag editor first.
+- **Smart suggestions** look an album up on MusicBrainz, by its sound or its
+  tags, and offer missing tags, corrections, and the cover. Turn them on in
+  Inbox setup.
+- **Autofill** fills empty tags on import, such as track numbers from file names
+  or the album artist from the artist.
+- **Inbox setup** also chooses between Copy and Move, and whether an album's
+  date added is the day you import it or the date of its newest file.
+
+**Keep the Library in order**
+
+- **Library setup** holds the [folder structure](#folder-structure), the tags
+  and cover every album must have, how names are [split](#multiple-values) and
+  tags [corrected](#substitutions), and which tracks to hide in the Library and
+  leave off synced devices, such as instrumentals.
+- **Edit tags** changes an album's tags, or a few tags of all selected albums. A
+  save also moves the files to where the folder structure puts them now. After
+  you change the structure, **Move files to match** does that for every album.
+- [Collections and custom tags](#collections-and-custom-tags) are your own, for
+  filtering, rules, and folder names.
+- **Undo import** and **Undo last save** take changes back, and a trash folder
+  keeps deleted albums for a while.
+
+**Sync**
+
+- The [Linux app](#desktop-app), the [sync agent](#sync-agent), and the
+  [Android app](#android-app) keep a copy of the Library on other devices. Sync
+  setup has settings for each device: its folder structure, the original files
+  or FLACs as Opus at 128 to 256 kbit/s, covers, and Auto sync.
+
+### Before you start
+
+- **The Library folder** has to be on a local disk with a case-sensitive file
+  system: ext4, btrfs, or NTFS as mounted on Linux, not a network share or FAT.
+  The Inbox, Library, and trash folders can't be inside one another.
+- **Album folders in the Library** should hold nothing but tracks and cover art.
+  A save that would move an album out of a folder with other files is refused.
+- **Import never changes the originals**: tag edits go into the Library's copy.
+  It takes only the tracks and the cover. Copy leaves the original tracks in
+  place and hides them from the Inbox. Move puts them in the trash folder, or
+  deletes them if none is set. Everything else, such as the original cover file,
+  scans, and logs, stays where it is either way.
+- **Delete doesn't ask first.** It takes the album's tracks and every folder
+  that holds no other audio, with the covers, scans, and logs in it. Without a
+  trash folder in Inbox setup, they're gone for good. Paired devices delete an
+  album that was in the Library on their next sync.
+- **The trash folder** keeps deleted albums and the originals of Move imports
+  for 30 days, or as long as you set. To bring back a deleted album, move its
+  files back to where they were, and rescan. The `.coversync-trash` file with
+  them says where that is.
+- **Undo import** deletes the album from the Library, with any edits, and shows
+  the originals in the Inbox again. It works while they're still there: after
+  Copy until you choose **Unhide all**, after Move until their days in the trash
+  folder are over. It stops working if you move the Library folder or delete the
+  album.
+- **Undo last save** gives an album's files back the tags, embedded art, and
+  names they had before the last save or move, then steps back through earlier
+  ones. Saves are kept as many days as the trash, even without a trash folder.
+  One can't be undone after another program has changed the files, and an undo
+  can't be undone.
+- **Formats**: FLAC, MP3, AAC, Ogg Vorbis, and Opus stay as they are. WAV, AIFF,
+  ALAC, WavPack, and Monkey's Audio become FLAC on import, which takes `ffmpeg`.
+  The audio is checked to be the same, but unusual tags may not carry over.
+  Musepack, hybrid WavPack, audio FLAC can't hold exactly (such as
+  floating-point), and files with several audio streams can't be imported.
+
+### Folder structure
+
+A template for the path of each file inside the Library folder, such as
+`{album_artist}/{year} - {album}/{track_number} - {title}`. Library setup lists
+all variables and shows a preview.
+
+- **Variables**: `{track_number}` has at least two digits. The file extension is
+  added automatically. A tag with several values gives its first:
+  `{album_artist}` for `Ado;Eve` is `Ado`.
+- **Length**: `{album:40}` cuts a value to at most 40 characters, at the end of
+  a word if one is near.
+- **Conditions**: `{% if … %}`, `{% elif … %}`, `{% else %}`, and `{% endif %}`
+  can span lines and folders (`/`) and be nested. They test whether a tag has a
+  value (`collection`), compare it (`collection == "Soundtracks"`,
+  `collection != "Live"`, `collection in ("Anime", "Games")`, `not in`), or ask
+  for `multi_disc` or `single`, joined with `and`, `or`, `not`, and `(…)`.
+  - Any of a tag's values can match `==` and `in`. An absent tag satisfies `!=`
+    and `not in`. A quoted value ends at the next quote of the same kind and
+    can't contain `%}`.
+  - An album has one disc when its disc total is 1, or when it has neither a
+    disc number nor a total. It's a single when its track total is 1, too.
+    Totals come from their own tags or a number like `2/3`.
+- **Optional parts**: `< >` is left out when a variable in it is empty, when it
+  has `{disc_number}` and the album has one disc, or when it has
+  `{track_number}` and the album is a single. A folder with nothing but omitted
+  parts and spaces is left out, too.
+- **Reusable parts**: `{% set name = … %}` or `{% set name %}…{% endset %}` at
+  the top, then `{name}`, which wins over a tag of that name. It takes no length
+  limit and can't be used in conditions or inside `< >`.
+- **Whitespace**: line breaks and the indentation around them don't count;
+  spaces within a line do.
+- **Safe names**: names work on Windows, SMB shares, and FAT32 or exFAT cards.
+  `/ \ : * ? " < > |` are replaced in tag values and not allowed in the
+  template's own text. Names Windows reserves (`CON`, `NUL`, `COM1`, …) and file
+  names that start with `.`, which scans skip, get a `_` in front. Dots and
+  spaces at the end are dropped, and names are cut to 180 bytes, not counting
+  the file extension.
+
+The default,
+`{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}`, names files
+`2-05 - Title`, `05 - Title`, or `Title`. `<Disc {disc_number}>/` makes disc
+folders only for albums with several discs. Import requires every tag an album's
+branch of the template uses outside `< >`, except `{collection}`.
+
+### Multiple values
+
+The separator, `;` by default, joins the values of a tag. One inside brackets
+doesn't split: `Unit (A;B);Eve` is `Unit (A;B)` and `Eve`.
+
+In tags that name people, except sort names, import and MusicBrainz suggestions
+also split at phrases: `feat.`, `ft.`, `featuring`, and `(CV` by default.
+`Ado feat. Eve` becomes `Ado;Eve`, and `Hoshizora Rin (CV. Iida Riho)` becomes
+`Hoshizora Rin;Iida Riho`. Case doesn't matter, and a phrase inside a word
+doesn't count. What you type in the import dialog is never split.
+
+### Substitutions
+
+Each rule is a vim-style command, `s/pattern/replacement/flags`, that changes
+the tags you choose, on import and in MusicBrainz suggestions. Rules run in
+order, after names are split, and not on what you type in the import dialog.
+
+- **Pattern**: Perl-style, such as `(a|b)+`, `\d{4}`, or `\b`, without
+  look-around or back-references. Any ASCII punctuation except `\` can replace
+  the `/`.
+- **Replacement**: `&` or `\0` is the whole match, and `\1` to `\9` are its
+  groups. `\u` and `\l` change the case of the next character, `\U` and `\L` of
+  everything up to `\E`.
+- **Flags**: `g` replaces every match instead of the first, and `i` ignores
+  case.
+
+`s/ \(Live\)$//` on the title turns `Song (Live)` into `Song`, and
+`s/^(.+), The$/The \1/` on the artist turns `Beatles, The` into `The Beatles`.
+Tags with several values are changed one value at a time, and a rule that would
+leave a tag empty is skipped.
+
+### Collections and custom tags
+
+Both are set in Library › Custom tags. A collection is a named group of albums.
+You choose it on import or in the tag editor, and it's saved in the files'
+`COLLECTION` tag. In folder structures, `{collection}` is always optional:
+`{collection}/{album_artist}/{album}/…` places uncollected albums directly under
+`{album_artist}`.
+
+A custom tag holds text, one value per album or per track. One named
+`Anime Series` is `{anime_series}` in folder structures and `ANIME_SERIES` in
+the files. Renaming it changes neither.
+
+## Repository layout
 
 ```text
 crates/coversync-core   scanning (lofty), SQLite index, covers, tags, import, MusicBrainz
@@ -512,7 +271,7 @@ all options:
   Appearance, Sync setup, the Library folder path, and the AcoustID key (which
   is never sent to the browser). Everything in the cache directory is rebuilt
   automatically if missing.
-- Tag edits are written only to Library files (never APE tags; see Import).
+- Tag edits are written only to Library files (never APE tags).
   Writes go to a temporary file alongside the target and are renamed into place,
   and all edits are validated before any file is modified.
 
