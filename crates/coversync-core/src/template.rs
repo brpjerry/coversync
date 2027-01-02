@@ -1,5 +1,5 @@
-//! Library folder structure templates. The README has the whole syntax (Features,
-//! Library setup); this is what the code below relies on.
+//! Library folder structure templates. The README has the whole syntax (Folder
+//! structure); this is what the code below relies on.
 //!
 //! ```text
 //! {% set disc %}{% if multi_disc %}{disc_number}-{% endif %}{% endset %}
