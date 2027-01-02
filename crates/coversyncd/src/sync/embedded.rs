@@ -250,7 +250,7 @@ async fn reconcile(
             return Err(Refusal::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "preparing",
-                "Server is still preparing files. Try again shortly.",
+                "Server is still preparing files. Start a new session shortly and resend the listing.",
             ));
         }
         let previous = (known && mode == ReconcileMode::Fast)
@@ -657,17 +657,10 @@ async fn pull(
 ) -> Answer {
     let device = device(&access)?;
     let items = read_pull_request(&body).map_err(|e| bad(format!("Invalid pull request: {e}")))?;
-    let snapshot_target = state
-        .sync
-        .sessions
-        .with(&id, device, |s| s.plan.as_ref().map(|p| p.target.clone()))?;
-    let target = match snapshot_target {
-        Some(t) => t,
-        None => {
-            let s = state.clone();
-            blocking(move || Ok(target(&s, device)?)).await?
-        }
-    };
+    state.sync.sessions.with(&id, device, |_| ())?;
+    let changes = state.sync.changes.subscribe();
+    let s = state.clone();
+    let current = blocking(move || Ok(target(&s, device)?)).await?;
 
     enum PullState {
         Magic,
@@ -684,6 +677,7 @@ async fn pull(
         device: i64,
         session_id: String,
         target: Arc<Target>,
+        changes: tokio::sync::watch::Receiver<u64>,
         items: std::vec::IntoIter<coversync_protocol::embedded::PullRequestItem>,
         phase: PullState,
     }
@@ -692,7 +686,8 @@ async fn pull(
         state: state.clone(),
         device,
         session_id: id,
-        target,
+        target: current,
+        changes,
         items: items.into_iter(),
         phase: PullState::Magic,
     };
@@ -716,6 +711,15 @@ async fn pull(
                     r.phase = PullState::Done;
                     return Some((Ok(Bytes::from_static(&[PULL_STATUS_END])), r));
                 };
+                if r.changes.has_changed().unwrap_or(false) {
+                    r.changes.mark_unchanged();
+                    let s = r.state.clone();
+                    let device = r.device;
+                    match blocking(move || Ok(target(&s, device)?)).await {
+                        Ok(current) => r.target = current,
+                        Err(e) => return Some((Err(io::Error::other(e.2)), r)),
+                    }
+                }
                 let hash_hex = encode_hex_hash(&item.hash);
                 match open_pull_source(&r.state, r.device, &r.target, &hash_hex).await {
                     Ok(Some((mut std_file, size))) => {

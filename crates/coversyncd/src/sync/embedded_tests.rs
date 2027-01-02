@@ -340,6 +340,11 @@ async fn embedded_initial_sync_pull_batch_and_verify_repair_flow() {
     .await;
     assert!(!repair_session.reconcile);
 
+    let missing_path = local_files
+        .keys()
+        .find(|p| *p != &bad_path)
+        .unwrap()
+        .clone();
     let inv: InvalidateReply = json(
         d.call(
             "POST",
@@ -347,7 +352,10 @@ async fn embedded_initial_sync_pull_batch_and_verify_repair_flow() {
             &token,
             Some(
                 serde_json::to_vec(&InvalidateRequest {
-                    paths: vec![(bad_path.clone(), Some(local_files[&bad_path].len() as u64))],
+                    paths: vec![
+                        (bad_path.clone(), Some(local_files[&bad_path].len() as u64)),
+                        (missing_path.clone(), None),
+                    ],
                 })
                 .unwrap(),
             ),
@@ -356,13 +364,19 @@ async fn embedded_initial_sync_pull_batch_and_verify_repair_flow() {
         .await,
     )
     .await;
-    assert_eq!(inv.invalidated, 1);
+    assert_eq!(inv.invalidated, 2);
 
     let (repair_page, repair_ops) = fetch_full_plan(&d, &repair_session.session, &token).await;
-    assert_eq!(repair_page.header.totals.put, 1);
-    assert_eq!(repair_ops.len(), 1);
-    assert_eq!(repair_ops[0].path(), bad_path);
-    assert!(matches!(repair_ops[0], Op::Put { replace: true, .. }));
+    assert_eq!(repair_page.header.totals.put, 2);
+    assert_eq!(repair_ops.len(), 2);
+    assert!(repair_ops.iter().any(|op| matches!(
+        op,
+        Op::Put { path, replace: true, .. } if path == &bad_path
+    )));
+    assert!(repair_ops.iter().any(|op| matches!(
+        op,
+        Op::Put { path, replace: false, .. } if path == &missing_path
+    )));
 }
 
 // Bugs caught: 0, False positives: 0
@@ -1228,4 +1242,49 @@ async fn multi_chunk_reconcile_duplicate_rejection_and_large_multichunk_pull() {
     assert_eq!(items[0].1, files[big_rel]);
     assert_eq!(items[1].0, PULL_STATUS_OK);
     assert_eq!(items[1].1, files[small_rel]);
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn verify_stream_paginates_across_multiple_inventory_pages() {
+    let d = Daemon::new();
+    let (device_id, token) = d.device(Scope::Sync);
+
+    let total_rows = 2_100u64;
+    let hash_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let expected_raw_hash = decode_hex_hash(hash_hex).unwrap();
+    let facts: Vec<Fact> = (0..total_rows)
+        .map(|i| Fact::Put {
+            path: format!("Artist/Album/{i:04}.flac"),
+            hash: hash_hex.into(),
+            size: 1000 + i,
+        })
+        .collect();
+    d.state
+        .sync
+        .store
+        .apply_facts(device_id, &facts, &[], |_, _| None, 0)
+        .unwrap();
+
+    let (code, raw) = body_bytes(
+        d.call("GET", &format!("{PREFIX}/verify"), &token, None, &[])
+            .await,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let mut cur = Cursor::new(&raw);
+    let hdr = read_verify_header(&mut cur).unwrap();
+    assert_eq!(hdr.total_files, total_rows);
+    let expected_bytes: u64 = (0..total_rows).map(|i| 1000 + i).sum();
+    assert_eq!(hdr.total_bytes, expected_bytes);
+
+    let mut count = 0u64;
+    while let Some(entry) = read_verify_entry(&mut cur).unwrap() {
+        assert_eq!(entry.path, format!("Artist/Album/{count:04}.flac"));
+        assert_eq!(entry.size, 1000 + count);
+        assert_eq!(entry.hash, expected_raw_hash);
+        count += 1;
+    }
+    assert_eq!(count, total_rows);
+    assert_eq!(cur.position() as usize, raw.len());
 }
