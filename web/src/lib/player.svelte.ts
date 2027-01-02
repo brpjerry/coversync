@@ -32,6 +32,7 @@ class Player {
 		for (const event of ['playing', 'pause', 'emptied']) {
 			a.addEventListener(event, () => (this.buffering = false));
 		}
+		a.addEventListener('error', () => (this.playing = this.buffering = false));
 		a.addEventListener('timeupdate', () => (this.time = a.currentTime));
 		a.addEventListener('loadedmetadata', () => (this.duration = a.duration || 0));
 		a.addEventListener('ended', () => this.next());
