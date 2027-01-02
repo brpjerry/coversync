@@ -462,7 +462,7 @@ pub async fn guard(
         Ok(access)
             if access.scope == Scope::Sync
                 && !SYNC_OPEN.contains(&req.uri().path())
-                && !req.uri().path().starts_with(crate::sync::DEVICE_ROUTES)
+                && !crate::sync::is_device_route(req.uri().path())
                 && !devices::sync_readable(req.method(), req.uri().path()) =>
         {
             Err(Refusal::new(
@@ -622,7 +622,7 @@ async fn hello() -> Json<Hello> {
         app: "coversync",
         version: env!("CARGO_PKG_VERSION"),
         api: API_VERSIONS,
-        sync: &["1"],
+        sync: &["1", coversync_protocol::embedded::HELLO_VERSION],
     })
 }
 

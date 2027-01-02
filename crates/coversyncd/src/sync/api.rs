@@ -57,11 +57,11 @@ pub fn router() -> Router<Shared> {
         .layer(DefaultBodyLimit::max(64 << 20))
 }
 
-fn bad(message: impl Into<String>) -> Refusal {
+pub(super) fn bad(message: impl Into<String>) -> Refusal {
     Refusal::new(StatusCode::BAD_REQUEST, "bad_request", message)
 }
 
-fn no_session() -> Refusal {
+pub(super) fn no_session() -> Refusal {
     Refusal::new(
         StatusCode::NOT_FOUND,
         "no_session",
@@ -117,25 +117,33 @@ fn lines<T: serde::de::DeserializeOwned>(body: &[u8]) -> Answer<Vec<T>> {
 
 /// Sync sessions, by device: a new one ends the device's last.
 #[derive(Default)]
-pub struct Sessions(Mutex<HashMap<i64, Session>>);
+pub struct Sessions(pub(super) Mutex<HashMap<i64, Session>>);
 
 pub struct Session {
-    id: String,
-    reason: Reason,
-    free_bytes: Option<u64>,
-    /// Set while the device's folder needs a reconcile before a plan.
+    pub(super) id: String,
+    pub(super) reason: Reason,
+    pub(super) free_bytes: Option<u64>,
+    /// Set while the device's folder needs a v1 reconcile before a plan.
     reconcile: Option<Reconcile>,
-    plan: Option<Arc<Snapshot>>,
+    /// Set while the device's folder needs an embedded_v1 reconcile before a plan.
+    pub(super) embedded_reconcile: Option<super::embedded::EmbeddedReconcile>,
+    pub(super) plan: Option<Arc<Snapshot>>,
     pub progress: Progress,
-    touched: Instant,
+    pub(super) touched: Instant,
     noticed: Option<Instant>,
+}
+
+impl Session {
+    pub(super) fn pending_reconcile(&self) -> bool {
+        self.reconcile.is_some() || self.embedded_reconcile.is_some()
+    }
 }
 
 /// A plan as worked out at the start, served page by page.
 pub struct Snapshot {
     pub target: Arc<Target>,
     pub header: PlanHeader,
-    ops: Vec<Op>,
+    pub(super) ops: Vec<Op>,
 }
 
 #[derive(Default)]
@@ -167,7 +175,12 @@ pub struct Running {
 }
 
 impl Sessions {
-    fn with<T>(&self, id: &str, device: i64, f: impl FnOnce(&mut Session) -> T) -> Answer<T> {
+    pub(super) fn with<T>(
+        &self,
+        id: &str,
+        device: i64,
+        f: impl FnOnce(&mut Session) -> T,
+    ) -> Answer<T> {
         let mut sessions = self.0.lock();
         let session = sessions
             .get_mut(&device)
@@ -175,6 +188,28 @@ impl Sessions {
             .ok_or_else(no_session)?;
         session.touched = Instant::now();
         Ok(f(session))
+    }
+
+    pub(super) fn insert_embedded(
+        &self,
+        device: i64,
+        id: String,
+        reason: Reason,
+        free_bytes: Option<u64>,
+        embedded_reconcile: Option<super::embedded::EmbeddedReconcile>,
+    ) {
+        let session = Session {
+            id,
+            reason,
+            free_bytes,
+            reconcile: None,
+            embedded_reconcile,
+            plan: None,
+            progress: Progress::default(),
+            touched: Instant::now(),
+            noticed: None,
+        };
+        self.0.lock().insert(device, session);
     }
 
     /// The session under way on a device, as Sync setup shows it.
@@ -186,7 +221,7 @@ impl Sessions {
             .map(|s| Running {
                 progress: s.progress.clone(),
                 totals: s.plan.as_ref().map(|p| p.header.totals.clone()),
-                reconciling: s.reconcile.is_some(),
+                reconciling: s.pending_reconcile(),
             })
     }
 
@@ -234,6 +269,7 @@ async fn start(
         reason,
         free_bytes,
         reconcile: check,
+        embedded_reconcile: None,
         plan: None,
         progress: Progress::default(),
         touched: Instant::now(),
@@ -380,7 +416,7 @@ fn to_sample(target: &Target, listing: &[Listed]) -> Vec<(String, Arc<Wanted>)> 
 }
 
 /// A content's file, open, while it still holds the content.
-fn source_file(target: &Target, hash: &str) -> Option<File> {
+pub(super) fn source_file(target: &Target, hash: &str) -> Option<File> {
     let source = target.source(hash)?;
     let (Source::Library { path, size, .. } | Source::Made { path, size }) = source;
     let file = File::open(path).ok()?;
@@ -429,9 +465,23 @@ async fn samples(
     let Some((r, target)) = finished else {
         return Ok(ndjson(String::new()));
     };
+    let done = commit_reconcile(&state, device, r.known, r.listing, &r.matched, &target).await?;
+    Ok(Json(done).into_response())
+}
+
+/// Persist reconciled inventory, other files, and fresh epoch; shared by v1
+/// and embedded_v1 so both protocols maintain identical inventory semantics.
+pub(super) async fn commit_reconcile(
+    state: &Shared,
+    device: i64,
+    known: bool,
+    listing: Vec<Listed>,
+    matched: &HashMap<String, String>,
+    target: &Target,
+) -> Answer<ReconcileDone> {
     let epoch = format!("e_{}", random_id());
     let mut before = HashMap::new();
-    if r.known {
+    if known {
         let s = state.clone();
         before = blocking(move || Ok(s.sync.store.files(device)?.inventory)).await?;
     }
@@ -443,8 +493,8 @@ async fn samples(
     for e in &target.entries {
         owners.entry(e.hash.as_str()).or_insert(e);
     }
-    for l in r.listing {
-        match r.matched.get(&l.path) {
+    for l in listing {
+        match matched.get(&l.path) {
             Some(hash) => {
                 let here = target.at(&l.path).filter(|e| &e.hash == hash);
                 if here.is_some() {
@@ -492,13 +542,12 @@ async fn samples(
         other = others.files,
         "reconciled a device's folder"
     );
-    Ok(Json(ReconcileDone {
+    Ok(ReconcileDone {
         epoch,
         adopted,
         moves,
         other: others,
     })
-    .into_response())
 }
 
 #[derive(Deserialize)]
@@ -516,7 +565,7 @@ async fn plan_page(
 ) -> Answer {
     let device = device(&access)?;
     let (pending_reconcile, snapshot, free_bytes) = state.sync.sessions.with(&id, device, |s| {
-        (s.reconcile.is_some(), s.plan.clone(), s.free_bytes)
+        (s.pending_reconcile(), s.plan.clone(), s.free_bytes)
     })?;
     if pending_reconcile {
         return Err(Refusal::new(
@@ -636,7 +685,7 @@ pub(super) fn work_out(
 
 /// `POST sessions/{s}/facts`: what the device did. Accepted from a device's
 /// earlier session too: facts are facts.
-async fn facts(
+pub(super) async fn facts(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
     Path(id): Path<String>,
@@ -693,7 +742,7 @@ async fn facts(
     }))
 }
 
-async fn end(
+pub(super) async fn end(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
     Path(id): Path<String>,
@@ -723,7 +772,7 @@ async fn end(
 
 /// `GET status`: whether there's anything to sync, cheaply: 304 when
 /// nothing changed since the device last asked.
-async fn status(
+pub(super) async fn status(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
     headers: HeaderMap,

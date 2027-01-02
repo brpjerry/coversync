@@ -289,6 +289,41 @@ impl Store {
         })
     }
 
+    /// Total files and bytes in the device's inventory.
+    pub fn inventory_totals(&self, id: i64) -> rusqlite::Result<coversync_protocol::Count> {
+        let conn = self.conn.lock();
+        let (files, bytes): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM sync_inventory WHERE device_id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(coversync_protocol::Count {
+            files: files.max(0) as u64,
+            bytes: bytes.max(0) as u64,
+        })
+    }
+
+    /// Remove damaged or missing paths from the device's inventory (and any
+    /// held-back failures for them) so the next plan re-downloads only those
+    /// files.
+    pub fn invalidate_paths(&self, id: i64, paths: &[String]) -> rusqlite::Result<usize> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        self.transaction(|tx| {
+            let mut del_inv =
+                tx.prepare_cached("DELETE FROM sync_inventory WHERE device_id = ?1 AND path = ?2")?;
+            let mut del_fail =
+                tx.prepare_cached("DELETE FROM sync_failures WHERE device_id = ?1 AND path = ?2")?;
+            let mut removed = 0usize;
+            for path in paths {
+                removed += del_inv.execute(params![id, path])?;
+                del_fail.execute(params![id, path])?;
+            }
+            Ok(removed)
+        })
+    }
+
     /// Up to `limit` files of the device's inventory in path order, after
     /// `after` (paths are never empty), read through the primary key. Paths
     /// compare as bytes, as Rust's strings do.

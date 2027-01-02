@@ -12,6 +12,8 @@
 //! Content hashes are BLAKE3 of a file's exact bytes, as 64 lowercase hex
 //! characters. Times are Unix seconds.
 
+pub mod embedded;
+
 use std::io::{self, Read, Seek, SeekFrom};
 
 use serde::{Deserialize, Serialize};
