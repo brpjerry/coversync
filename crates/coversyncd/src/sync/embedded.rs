@@ -139,7 +139,9 @@ async fn start(
             .as_ref()
             .is_some_and(|m| m.device == device && Some(&m.epoch) == st.epoch.as_ref());
         let reconcile = !marked || req.check || st.check_requested;
-        let mode = if st.check_requested && mode == ReconcileMode::Fast {
+        let mode = if mode == ReconcileMode::Fast
+            && (st.check_requested || (!marked && st.epoch.is_some()))
+        {
             ReconcileMode::FullHash
         } else {
             mode
@@ -233,6 +235,11 @@ async fn reconcile(
     let s = state.clone();
     let moving = state.moving.read().await;
     let computed = blocking(move || {
+        let mut seen = HashSet::new();
+        if !listing.iter().all(|l| seen.insert(l.path.as_str())) {
+            return Err(bad("Duplicate path in listing. Start a new session."));
+        }
+        drop(seen);
         let target = target(&s, device)?;
         if !known
             && super::preparing_now(&s)

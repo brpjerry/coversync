@@ -983,3 +983,249 @@ async fn server_check_requested_upgrades_fast_reconcile_to_full_hash() {
         ReconcileReply::NeedHashes(vec![0])
     );
 }
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn multi_chunk_reconcile_duplicate_rejection_and_large_multichunk_pull() {
+    let d = Daemon::new();
+    let (device_id, token) = d.device(Scope::Sync);
+
+    // Add a >512 KiB track (exceeds PULL_READ_CHUNK) + a second track so pull
+    // exercises multiple `PullState::Streaming` reads followed by a second item.
+    let big_rel = "Artist Big/Big Album/01 - Large.flac";
+    let small_rel = "Artist Big/Big Album/02 - Small.flac";
+    let big_path = d.library.join(big_rel);
+    let small_path = d.library.join(small_rel);
+    write_track(
+        &big_path,
+        &tags("Large", "Artist Big", "Big Album", 1),
+        640 * 1024,
+    );
+    write_track(
+        &small_path,
+        &tags("Small", "Artist Big", "Big Album", 2),
+        4 * 1024,
+    );
+    d.rescan();
+    super::tests::covers_made(&d, &token).await;
+
+    let files = d.files();
+    assert!(
+        files[big_rel].len() > 512 * 1024,
+        "large track must exceed PULL_READ_CHUNK (512 KiB)"
+    );
+
+    // 1. Multi-chunk listing + multi-chunk hash submission in FullHash mode.
+    let started: SessionStarted = json(
+        d.call(
+            "POST",
+            &format!("{PREFIX}/sessions"),
+            &token,
+            Some(
+                serde_json::to_vec(&EmbeddedSessionStart {
+                    client: Client::default(),
+                    capabilities: Capabilities::default(),
+                    marker: None,
+                    check: true,
+                    reconcile_mode: ReconcileMode::FullHash,
+                    free_bytes: None,
+                    reason: Reason::User,
+                })
+                .unwrap(),
+            ),
+            &[(header::CONTENT_TYPE, "application/json")],
+        )
+        .await,
+    )
+    .await;
+    let mut chunk1 = Vec::new();
+    write_listed(&mut chunk1, big_rel, files[big_rel].len() as u64).unwrap();
+    let (code, body1) = post_bin(
+        &d,
+        &format!("{PREFIX}/sessions/{}/reconcile", started.session),
+        &token,
+        chunk1,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(body1.is_empty());
+
+    let mut chunk2 = Vec::new();
+    write_listed(&mut chunk2, small_rel, files[small_rel].len() as u64).unwrap();
+    let (code, raw) = post_bin(
+        &d,
+        &format!("{PREFIX}/sessions/{}/reconcile?last=1", started.session),
+        &token,
+        chunk2,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        read_reconcile_reply(&mut Cursor::new(&raw)).unwrap(),
+        ReconcileReply::NeedHashes(vec![0, 1])
+    );
+
+    // Submit hashes across two separate chunks.
+    let mut h1 = Vec::new();
+    write_reconcile_hash(
+        &mut h1,
+        &ReconcileHashEntry {
+            index: 0,
+            full_hash: true,
+            digest: *blake3::hash(&files[big_rel]).as_bytes(),
+        },
+    )
+    .unwrap();
+    let (code, hb1) = post_bin(
+        &d,
+        &format!("{PREFIX}/sessions/{}/reconcile/hashes", started.session),
+        &token,
+        h1,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(hb1.is_empty());
+
+    let mut h2 = Vec::new();
+    write_reconcile_hash(
+        &mut h2,
+        &ReconcileHashEntry {
+            index: 1,
+            full_hash: true,
+            digest: *blake3::hash(&files[small_rel]).as_bytes(),
+        },
+    )
+    .unwrap();
+    let (code, hraw) = post_bin(
+        &d,
+        &format!(
+            "{PREFIX}/sessions/{}/reconcile/hashes?last=1",
+            started.session
+        ),
+        &token,
+        h2,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let ReconcileReply::Done(done) = read_reconcile_reply(&mut Cursor::new(&hraw)).unwrap() else {
+        panic!("expected Done after multi-chunk hash submission");
+    };
+    assert_eq!(done.adopted, 2);
+
+    // 2. Duplicate path in listing must be rejected with 400 Bad Request.
+    let started_dup: SessionStarted = json(
+        d.call(
+            "POST",
+            &format!("{PREFIX}/sessions"),
+            &token,
+            Some(
+                serde_json::to_vec(&EmbeddedSessionStart {
+                    client: Client::default(),
+                    capabilities: Capabilities::default(),
+                    marker: None,
+                    check: true,
+                    reconcile_mode: ReconcileMode::Fast,
+                    free_bytes: None,
+                    reason: Reason::User,
+                })
+                .unwrap(),
+            ),
+            &[(header::CONTENT_TYPE, "application/json")],
+        )
+        .await,
+    )
+    .await;
+    let mut dup_chunk = Vec::new();
+    write_listed(&mut dup_chunk, small_rel, files[small_rel].len() as u64).unwrap();
+    let (code, _) = post_bin(
+        &d,
+        &format!("{PREFIX}/sessions/{}/reconcile", started_dup.session),
+        &token,
+        dup_chunk.clone(),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let (code, _) = post_bin(
+        &d,
+        &format!("{PREFIX}/sessions/{}/reconcile?last=1", started_dup.session),
+        &token,
+        dup_chunk,
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+
+    // 3. Stale/missing marker on an already-known device upgrades Fast to FullHash.
+    let started_stale: SessionStarted = json(
+        d.call(
+            "POST",
+            &format!("{PREFIX}/sessions"),
+            &token,
+            Some(
+                serde_json::to_vec(&EmbeddedSessionStart {
+                    client: Client::default(),
+                    capabilities: Capabilities::default(),
+                    marker: Some(Marker {
+                        device: device_id,
+                        epoch: "stale_epoch".into(),
+                    }),
+                    check: false,
+                    reconcile_mode: ReconcileMode::Fast,
+                    free_bytes: None,
+                    reason: Reason::User,
+                })
+                .unwrap(),
+            ),
+            &[(header::CONTENT_TYPE, "application/json")],
+        )
+        .await,
+    )
+    .await;
+    let mut stale_list = Vec::new();
+    write_listed(&mut stale_list, small_rel, files[small_rel].len() as u64).unwrap();
+    let (code, raw) = post_bin(
+        &d,
+        &format!(
+            "{PREFIX}/sessions/{}/reconcile?last=1",
+            started_stale.session
+        ),
+        &token,
+        stale_list,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        read_reconcile_reply(&mut Cursor::new(&raw)).unwrap(),
+        ReconcileReply::NeedHashes(vec![0])
+    );
+
+    // 4. Multi-chunk Streaming pull: >512 KiB file followed by second file in one batch.
+    let mut pull_req = Vec::new();
+    write_pull_request(
+        &mut pull_req,
+        &[
+            PullRequestItem {
+                hash: *blake3::hash(&files[big_rel]).as_bytes(),
+                offset: 0,
+            },
+            PullRequestItem {
+                hash: *blake3::hash(&files[small_rel]).as_bytes(),
+                offset: 0,
+            },
+        ],
+    )
+    .unwrap();
+    let (code, pull_raw) = post_bin(
+        &d,
+        &format!("{PREFIX}/sessions/{}/pull", started_stale.session),
+        &token,
+        pull_req,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let items = parse_pull_response(&pull_raw);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].0, PULL_STATUS_OK);
+    assert_eq!(items[0].1, files[big_rel]);
+    assert_eq!(items[1].0, PULL_STATUS_OK);
+    assert_eq!(items[1].1, files[small_rel]);
+}
