@@ -103,7 +103,7 @@ fun AlbumScreen(album: Album, files: Files, player: PlayerModel, cover: Modifier
     }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        LazyColumn(state = list, contentPadding = PaddingValues(bottom = maxOf(insets.calculateBottomPadding(), LocalPlayerRoom.current) + 32.dp)) {
+        LazyColumn(Modifier.sidewaysIsNoTap(), list, contentPadding = PaddingValues(bottom = maxOf(insets.calculateBottomPadding(), LocalPlayerRoom.current) + 32.dp)) {
             item {
                 Box {
                     Backdrop(album)

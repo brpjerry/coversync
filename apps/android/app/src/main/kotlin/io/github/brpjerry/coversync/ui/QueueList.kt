@@ -88,7 +88,7 @@ fun QueueList(player: PlayerModel, now: Now, accent: Color) {
         if (from != to) player.move(from, to)
     }
 
-    LazyColumn(Modifier.fillMaxSize(), list) {
+    LazyColumn(Modifier.fillMaxSize().sidewaysIsNoTap(), list) {
         itemsIndexed(order, key = { _, item -> item.key }) { place, item ->
             val held = dragged == item.key
             QueueRow(

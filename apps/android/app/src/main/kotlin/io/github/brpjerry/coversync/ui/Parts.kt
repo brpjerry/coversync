@@ -5,6 +5,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -254,3 +257,7 @@ fun HereBadge(here: Int, of: Int, modifier: Modifier = Modifier, size: Dp) = Box
 ) {
     HereMark(here, of, Color.White, Modifier.size(size * 0.6f))
 }
+
+/** For a list whose rows can be tapped: a finger that moves sideways over one doesn't tap it. */
+@Composable
+fun Modifier.sidewaysIsNoTap() = draggable(rememberDraggableState {}, Orientation.Horizontal)
