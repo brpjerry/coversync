@@ -611,7 +611,7 @@ struct Hello {
     app: &'static str,
     version: &'static str,
     api: &'static [&'static str],
-    /// The sync API's versions (`/api/sync/v1/`).
+    /// Supported sync protocol versions (for example `/api/sync/v1/` and `/api/sync/embedded_v1/`).
     sync: &'static [&'static str],
 }
 

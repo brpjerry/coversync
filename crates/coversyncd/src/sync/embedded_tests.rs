@@ -133,6 +133,7 @@ async fn hello_advertises_embedded_v1_and_sync_token_is_scoped() {
 async fn embedded_initial_sync_pull_batch_and_verify_repair_flow() {
     let d = Daemon::new();
     let (device_id, token) = d.device(Scope::Sync);
+    super::tests::covers_made(&d, &token).await;
     let expected_files = d.files();
     assert!(expected_files.len() >= 3);
 
@@ -346,7 +347,7 @@ async fn embedded_initial_sync_pull_batch_and_verify_repair_flow() {
             &token,
             Some(
                 serde_json::to_vec(&InvalidateRequest {
-                    paths: vec![bad_path.clone()],
+                    paths: vec![(bad_path.clone(), Some(local_files[&bad_path].len() as u64))],
                 })
                 .unwrap(),
             ),
@@ -361,6 +362,7 @@ async fn embedded_initial_sync_pull_batch_and_verify_repair_flow() {
     assert_eq!(repair_page.header.totals.put, 1);
     assert_eq!(repair_ops.len(), 1);
     assert_eq!(repair_ops[0].path(), bad_path);
+    assert!(matches!(repair_ops[0], Op::Put { replace: true, .. }));
 }
 
 // Bugs caught: 0, False positives: 0
@@ -598,4 +600,230 @@ async fn full_hash_reconcile_catches_silent_same_size_corruption_and_pull_handle
     assert_eq!(parts[1].1, &p3_bytes[1234..]);
     assert_eq!(parts[2].0, PULL_STATUS_RESET_OFFSET);
     assert_eq!(parts[2].1, p3_bytes.as_slice());
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn fast_reconcile_does_not_claim_unrelated_same_size_files_and_catches_known_same_size_edits()
+{
+    let d = Daemon::new();
+    let (device_id, token) = d.device(Scope::Sync);
+    super::tests::covers_made(&d, &token).await;
+    let files = d.files();
+    let target_path = "Artist A/Album One/01 - One.flac";
+    let target_bytes = &files[target_path];
+
+    // 1. Device has the real track AND an unrelated file of the exact same byte size.
+    let started: SessionStarted = json(
+        d.call(
+            "POST",
+            &format!("{PREFIX}/sessions"),
+            &token,
+            Some(
+                serde_json::to_vec(&EmbeddedSessionStart {
+                    reconcile_mode: ReconcileMode::Fast,
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+            &[],
+        )
+        .await,
+    )
+    .await;
+    let mut listing = Vec::new();
+    write_listed(&mut listing, target_path, target_bytes.len() as u64).unwrap();
+    write_listed(
+        &mut listing,
+        "UserNotes/unrelated.bin",
+        target_bytes.len() as u64,
+    )
+    .unwrap();
+
+    let (code, raw) = post_bin(
+        &d,
+        &format!("{PREFIX}/sessions/{}/reconcile?last=1", started.session),
+        &token,
+        listing,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    // Index 1 (unrelated file sharing target_path's size) MUST be disambiguated via hash, not claimed!
+    assert_eq!(
+        read_reconcile_reply(&mut Cursor::new(&raw)).unwrap(),
+        ReconcileReply::NeedHashes(vec![1])
+    );
+    let mut hash_chunk = Vec::new();
+    write_reconcile_hash(
+        &mut hash_chunk,
+        &ReconcileHashEntry {
+            index: 1,
+            full_hash: true,
+            digest: *blake3::hash(b"completely unrelated content").as_bytes(),
+        },
+    )
+    .unwrap();
+    let (code, raw) = post_bin(
+        &d,
+        &format!(
+            "{PREFIX}/sessions/{}/reconcile/hashes?last=1",
+            started.session
+        ),
+        &token,
+        hash_chunk,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let ReconcileReply::Done(done) = read_reconcile_reply(&mut Cursor::new(&raw)).unwrap() else {
+        panic!("expected Done");
+    };
+    assert_eq!(done.adopted, 1);
+    assert_eq!(done.other.files, 1);
+
+    // 2. Retag track 1 in the Library to the EXACT SAME byte size (same-length tag value)
+    // and run a known Fast reconcile (check=true). Server must request a digest instead of
+    // silently treating the stale device copy as up to date!
+    let mut same_size_tags = tags("One", "A", "Album One", 1);
+    same_size_tags[0] = "TITLE=Onx".into();
+    let full_target = d.library.join(target_path);
+    write_track(&full_target, &same_size_tags, 50_000);
+    assert_eq!(
+        std::fs::metadata(&full_target).unwrap().len(),
+        target_bytes.len() as u64
+    );
+    d.rescan();
+
+    let started2: SessionStarted = json(
+        d.call(
+            "POST",
+            &format!("{PREFIX}/sessions"),
+            &token,
+            Some(
+                serde_json::to_vec(&EmbeddedSessionStart {
+                    marker: Some(Marker {
+                        device: device_id,
+                        epoch: done.epoch,
+                    }),
+                    check: true,
+                    reconcile_mode: ReconcileMode::Fast,
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+            &[],
+        )
+        .await,
+    )
+    .await;
+    assert!(started2.reconcile);
+    let mut listing2 = Vec::new();
+    write_listed(&mut listing2, target_path, target_bytes.len() as u64).unwrap();
+    let (code, raw) = post_bin(
+        &d,
+        &format!("{PREFIX}/sessions/{}/reconcile?last=1", started2.session),
+        &token,
+        listing2,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        read_reconcile_reply(&mut Cursor::new(&raw)).unwrap(),
+        ReconcileReply::NeedHashes(vec![0])
+    );
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn sample_reconcile_mode_matches_by_listing_index() {
+    let d = Daemon::new();
+    let same_a = d.library.join("Artist C/Same/01 - Alpha.flac");
+    let same_b = d.library.join("Artist C/Same/02 - Beta.flac");
+    write_track(&same_a, &tags("Alpha", "C", "Same", 1), 40_000);
+    write_track(&same_b, &tags("Beta ", "C", "Same", 2), 40_000);
+    d.rescan();
+
+    let (_, token) = d.device(Scope::Sync);
+    let files = d.files();
+    let path_a = "Artist C/Same/01 - Alpha.flac";
+    let path_b = "Artist C/Same/02 - Beta.flac";
+
+    let started: SessionStarted = json(
+        d.call(
+            "POST",
+            &format!("{PREFIX}/sessions"),
+            &token,
+            Some(
+                serde_json::to_vec(&EmbeddedSessionStart {
+                    reconcile_mode: ReconcileMode::Sample,
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+            &[],
+        )
+        .await,
+    )
+    .await;
+
+    let mut listing = Vec::new();
+    write_listed(&mut listing, path_a, files[path_a].len() as u64).unwrap();
+    write_listed(
+        &mut listing,
+        "Old/BetaCopy.flac",
+        files[path_b].len() as u64,
+    )
+    .unwrap();
+    let (code, raw) = post_bin(
+        &d,
+        &format!("{PREFIX}/sessions/{}/reconcile?last=1", started.session),
+        &token,
+        listing,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let ReconcileReply::NeedSamples(reqs) = read_reconcile_reply(&mut Cursor::new(&raw)).unwrap()
+    else {
+        panic!("expected NeedSamples");
+    };
+    assert_eq!(reqs.len(), 2);
+
+    let mut sampled = Vec::new();
+    for (idx, ranges) in reqs {
+        let bytes = if idx == 0 {
+            &files[path_a]
+        } else {
+            &files[path_b]
+        };
+        let hex = coversync_protocol::sample(
+            &mut Cursor::new(bytes.as_slice()),
+            bytes.len() as u64,
+            &ranges,
+        )
+        .unwrap();
+        write_reconcile_hash(
+            &mut sampled,
+            &ReconcileHashEntry {
+                index: idx,
+                full_hash: false,
+                digest: decode_hex_hash(&hex).unwrap(),
+            },
+        )
+        .unwrap();
+    }
+    let (code, raw) = post_bin(
+        &d,
+        &format!(
+            "{PREFIX}/sessions/{}/reconcile/hashes?last=1",
+            started.session
+        ),
+        &token,
+        sampled,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let ReconcileReply::Done(done) = read_reconcile_reply(&mut Cursor::new(&raw)).unwrap() else {
+        panic!("expected Done");
+    };
+    assert_eq!(done.adopted, 1);
+    assert_eq!(done.moves, 1);
 }

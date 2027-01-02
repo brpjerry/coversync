@@ -96,7 +96,9 @@ pub struct EmbeddedSessionStart {
 /// `POST /api/sync/embedded_v1/sessions/{s}/invalidate` request body.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvalidateRequest {
-    pub paths: Vec<String>,
+    /// Each damaged or missing path paired with its observed on-disk size,
+    /// or `None` when the file is missing.
+    pub paths: Vec<(String, Option<u64>)>,
 }
 
 /// `POST /api/sync/embedded_v1/sessions/{s}/invalidate` reply body.

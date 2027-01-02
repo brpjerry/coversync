@@ -305,8 +305,14 @@ impl Store {
 
     /// Remove damaged or missing paths from the device's inventory (and any
     /// held-back failures for them) so the next plan re-downloads only those
-    /// files.
-    pub fn invalidate_paths(&self, id: i64, paths: &[String]) -> rusqlite::Result<usize> {
+    /// files. When a corrupt file still occupies the destination (`Some(size)`),
+    /// record it in `sync_other` so the planner sets `replace: true` and
+    /// accounts for the space freed on replacement.
+    pub fn invalidate_paths(
+        &self,
+        id: i64,
+        paths: &[(String, Option<u64>)],
+    ) -> rusqlite::Result<usize> {
         if paths.is_empty() {
             return Ok(0);
         }
@@ -315,9 +321,19 @@ impl Store {
                 tx.prepare_cached("DELETE FROM sync_inventory WHERE device_id = ?1 AND path = ?2")?;
             let mut del_fail =
                 tx.prepare_cached("DELETE FROM sync_failures WHERE device_id = ?1 AND path = ?2")?;
+            let mut insert_other = tx.prepare_cached(
+                "INSERT OR REPLACE INTO sync_other (device_id, path, size) VALUES (?1, ?2, ?3)",
+            )?;
             let mut removed = 0usize;
-            for path in paths {
-                removed += del_inv.execute(params![id, path])?;
+            for (path, observed_size) in paths {
+                let deleted = del_inv.execute(params![id, path])?;
+                if deleted > 0
+                    && let Some(size) = observed_size
+                    && let Ok(size_i64) = i64::try_from(*size)
+                {
+                    insert_other.execute(params![id, path, size_i64])?;
+                }
+                removed += deleted;
                 del_fail.execute(params![id, path])?;
             }
             Ok(removed)

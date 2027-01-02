@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
@@ -28,7 +28,7 @@ use coversync_protocol::embedded::{
     write_verify_end, write_verify_entry, write_verify_header,
 };
 use coversync_protocol::{Listed, SessionStarted, valid_path};
-use futures_util::stream;
+use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 
@@ -240,7 +240,16 @@ async fn reconcile(
                 "Server is still preparing files. Try again shortly.",
             ));
         }
-        Ok(compute_reconcile(&target, &listing, mode, fold_case))
+        let previous = (known && mode == ReconcileMode::Fast)
+            .then(|| s.sync.store.files(device))
+            .transpose()?;
+        Ok(compute_reconcile(
+            &target,
+            &listing,
+            mode,
+            fold_case,
+            previous.as_ref(),
+        ))
     })
     .await?;
     drop(moving);
@@ -279,6 +288,7 @@ fn compute_reconcile(
     listing: &[Listed],
     mode: ReconcileMode,
     fold_case: bool,
+    previous: Option<&super::store::DeviceFiles>,
 ) -> (
     Arc<Target>,
     HashMap<String, String>,
@@ -305,11 +315,29 @@ fn compute_reconcile(
                 .iter()
                 .map(|e| (key(&e.path), (e.hash.as_str(), e.size)))
                 .collect();
+            let mut listed_counts = HashMap::<u64, usize>::new();
+            for item in listing {
+                *listed_counts.entry(item.size).or_default() += 1;
+            }
             let mut matched = HashMap::new();
             let mut need_hashes = Vec::new();
             let mut hash_wanted = HashSet::new();
             for (idx, l) in listing.iter().enumerate() {
                 let idx_u32 = idx as u32;
+                if let Some(previous) = previous
+                    && let Some(candidates) = by_size.get(&l.size)
+                    && (previous.other.contains_key(&l.path)
+                        || previous.inventory.get(&l.path).is_some_and(|held| {
+                            !candidates.contains(held.hash.as_str())
+                                || by_path.get(&key(&l.path)).is_some_and(|&(hash, size)| {
+                                    size == l.size && hash != held.hash
+                                })
+                        }))
+                {
+                    need_hashes.push(idx_u32);
+                    hash_wanted.insert(idx_u32);
+                    continue;
+                }
                 if let Some(&(hash, size)) = by_path.get(&key(&l.path))
                     && size == l.size
                 {
@@ -317,11 +345,11 @@ fn compute_reconcile(
                     continue;
                 }
                 if let Some(candidates) = by_size.get(&l.size) {
-                    if candidates.len() == 1 {
+                    if candidates.len() == 1 && listed_counts[&l.size] == 1 {
                         if let Some(&only) = candidates.iter().next() {
                             matched.insert(l.path.clone(), only.to_string());
                         }
-                    } else if candidates.len() > 1 {
+                    } else {
                         need_hashes.push(idx_u32);
                         hash_wanted.insert(idx_u32);
                     }
@@ -538,12 +566,21 @@ async fn plan_page(
     let start = start.min(snapshot.ops.len());
     let mut end = start;
     let mut est_bytes = 128usize;
-    while end < snapshot.ops.len() && end - start < PLAN_PAGE_OPS && est_bytes < PLAN_PAGE_BYTES {
-        est_bytes += 48 + snapshot.ops[end].path().len();
+    while end < snapshot.ops.len() && end - start < PLAN_PAGE_OPS {
+        let op = &snapshot.ops[end];
+        let from_len = match op {
+            coversync_protocol::Op::Move { from, .. } => from.len(),
+            _ => 0,
+        };
+        let bytes = 48 + op.path().len() + from_len;
+        if end > start && est_bytes + bytes > PLAN_PAGE_BYTES {
+            break;
+        }
+        est_bytes += bytes;
         end += 1;
     }
     let next = (end < snapshot.ops.len()).then_some(end as u64);
-    let mut out = Vec::with_capacity(est_bytes.min(PLAN_PAGE_BYTES + 4096));
+    let mut out = Vec::with_capacity(est_bytes);
     write_plan_page(&mut out, &snapshot.header, &snapshot.ops[start..end], next)
         .map_err(Refusal::failed)?;
     Ok(octet_stream(out))
@@ -590,6 +627,7 @@ async fn pull(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Answer {
     let device = device(&access)?;
@@ -644,7 +682,11 @@ async fn pull(
                 ))
             }
             PullState::NextItem => {
-                let _ = r.state.sync.sessions.with(&r.session_id, r.device, |_| ());
+                r.state
+                    .sync
+                    .sessions
+                    .with(&r.session_id, r.device, |_| ())
+                    .ok()?;
                 let Some(item) = r.items.next() else {
                     r.phase = PullState::Done;
                     return Some((Ok(Bytes::from_static(&[PULL_STATUS_END])), r));
@@ -718,7 +760,10 @@ async fn pull(
         }
     });
 
-    Ok(streaming_octet_response(Body::from_stream(body_stream)))
+    let ended = crate::events::signed_out(state, headers, move |a| a.device == Some(device));
+    Ok(streaming_octet_response(Body::from_stream(
+        body_stream.take_until(ended),
+    )))
 }
 
 /// `POST /api/sync/embedded_v1/sessions/{s}/invalidate`: mark locally verified
@@ -730,7 +775,7 @@ async fn invalidate(
     Json(req): Json<InvalidateRequest>,
 ) -> Answer<Json<InvalidateReply>> {
     let device = device(&access)?;
-    for path in &req.paths {
+    for (path, _) in &req.paths {
         if !valid_path(path) {
             return Err(bad(format!("Invalid path to invalidate: {path:?}")));
         }
@@ -750,8 +795,14 @@ async fn invalidate(
 
 /// `GET /api/sync/embedded_v1/verify`: O(1)-RAM binary stream of the device's
 /// expected inventory `(path, size, raw_blake3)` straight from SQLite.
-async fn verify(State(state): State<Shared>, Extension(access): Extension<Access>) -> Answer {
+async fn verify(
+    State(state): State<Shared>,
+    Extension(access): Extension<Access>,
+    headers: HeaderMap,
+) -> Answer {
     let device = device(&access)?;
+    let ended =
+        crate::events::signed_out(state.clone(), headers, move |a| a.device == Some(device));
     let s = state.clone();
     let totals = blocking(move || Ok(s.sync.store.inventory_totals(device)?)).await?;
 
@@ -839,5 +890,7 @@ async fn verify(State(state): State<Shared>, Extension(access): Extension<Access
         Some((Ok::<Bytes, io::Error>(Bytes::from(buf)), r))
     });
 
-    Ok(streaming_octet_response(Body::from_stream(body_stream)))
+    Ok(streaming_octet_response(Body::from_stream(
+        body_stream.take_until(ended),
+    )))
 }
