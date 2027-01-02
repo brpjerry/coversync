@@ -193,7 +193,7 @@ packages: `coversync` (the server), `coversync-desktop` (the
 [sync agent](#sync-agent)). Install the server and start it as a user service:
 
 ```sh
-sudo pacman -U coversync-0.2.3-1-x86_64.pkg.tar.zst
+sudo pacman -U coversync-0.3.0-1-x86_64.pkg.tar.zst
 sudo pacman -S --asdeps ffmpeg       # optional: converts WAV, AIFF, … to FLAC on import, and FLAC to Opus for devices
 sudo pacman -S --asdeps chromaprint  # optional: finds albums on MusicBrainz by their sound
 coversyncd set-password              # the password to sign in with
@@ -467,7 +467,7 @@ Library on the computer. On Arch Linux, install `coversync-desktop` from a
 [release](https://github.com/brpjerry/coversync/releases):
 
 ```sh
-sudo pacman -U coversync-desktop-0.2.3-1-x86_64.pkg.tar.zst
+sudo pacman -U coversync-desktop-0.3.0-1-x86_64.pkg.tar.zst
 ```
 
 To build it yourself, you need Qt WebEngine 6.11 or later (Chromium 140), a C++
@@ -530,7 +530,7 @@ with no app open. The `coversync-agent` package has it, with a systemd user
 unit:
 
 ```sh
-sudo pacman -U coversync-agent-0.2.3-1-x86_64.pkg.tar.zst
+sudo pacman -U coversync-agent-0.3.0-1-x86_64.pkg.tar.zst
 ```
 
 First pair the computer in the [desktop app](#desktop-app): the agent uses that
@@ -666,10 +666,10 @@ warns that the patch "was not used in the crate graph" if it stays behind.
    from `apps/desktop-linux/` to refresh both lockfiles. Commit the changes and
    merge them to `main`.
 2. Tag that commit on `main` and push the tag:
-   `git tag v0.2.3 && git push origin v0.2.3` (or trigger `.github/workflows/release.yml`
+   `git tag v0.3.0 && git push origin v0.3.0` (or trigger `.github/workflows/release.yml`
    via `workflow_dispatch` with a `tag` input). For an Arch packaging rebuild
    without a new upstream version, push a `vX.Y.Z-N` tag (for example
-   `v0.2.3-2`), which overrides `pkgrel` and does not mark the release as latest.
+   `v0.3.0-2`), which overrides `pkgrel` and does not mark the release as latest.
 
 The Release workflow (`brpjerry/workflows`) checks that the tag matches the
 version, skips redundant test/client jobs and `makepkg` `check()` on minor,

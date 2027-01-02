@@ -299,7 +299,7 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "coversync-desktop-core"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "coversync-proxy",
  "oo7",
@@ -313,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "coversync-desktop-linux"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "coversync-desktop-core",
  "coversync-proxy",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "coversync-proxy"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "axum",
  "getrandom 0.4.4",
