@@ -572,28 +572,30 @@ impl Shell {
 mod tests {
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener};
+    use std::path::Path;
 
     use coversync_proxy::{Asker, LocalFile};
 
     use super::*;
     use crate::tokens::Memory;
 
-    /// A server that answers every request with `status`, and coversync's
-    /// `/api/hello` body when it's a success.
-    fn server(status: &'static str) -> SocketAddr {
+    const HELLO: &str = r#"{"app":"coversync","name":"test","version":"0.1.0","api":["1"]}"#;
+
+    /// A server that answers each request with the status (and headers of its
+    /// own after it) and the JSON that `answer` gives, and with a session
+    /// cookie.
+    fn serve(answer: impl Fn(Asked) -> (&'static str, String) + Send + 'static) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
-                let mut request = [0; 4096];
-                let _ = stream.read(&mut request);
-                let body = if status.starts_with('2') {
-                    r#"{"app":"coversync","name":"test","version":"0.1.0","api":["1"]}"#
-                } else {
-                    ""
+                let Some(request) = read_request(&mut stream) else {
+                    continue;
                 };
+                let (status, body) = answer(request);
                 let answer = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                     Set-Cookie: coversync_session=1; Path=/; Max-Age=3600\r\n\
                      Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
@@ -601,6 +603,13 @@ mod tests {
             }
         });
         addr
+    }
+
+    /// A server that answers every request with `status`, as coversync's
+    /// `/api/hello` does when it's a success.
+    fn server(status: &'static str) -> SocketAddr {
+        let body = if status.starts_with('2') { HELLO } else { "" };
+        serve(move |_| (status, body.to_owned()))
     }
 
     /// A port nothing listens on. It stays bound, without listening, so that
@@ -634,16 +643,23 @@ mod tests {
         }
     }
 
-    /// A shell as the app sets it up. The servers that refuse its token go
-    /// to `refused`.
-    fn shell(config: Store, tokens: Arc<Memory>, refused: Arc<Mutex<Vec<Upstream>>>) -> Shell {
+    /// A shell as the app sets it up, with what it keeps, and the servers that
+    /// refused its token.
+    struct Fixture {
+        shell: Shell,
+        dir: tempfile::TempDir,
+        tokens: Arc<Memory>,
+        refused: Arc<Mutex<Vec<Upstream>>>,
+    }
+
+    fn shell(dir: &Path, tokens: Arc<Memory>, refused: Arc<Mutex<Vec<Upstream>>>) -> Shell {
         Shell::new(
-            config,
+            Store::open(dir.into()),
             Cookies::default(),
             Arc::new(|unreachable| REPORTS.lock().unwrap().push(unreachable.server)),
             Arc::new(Notifies),
             Arc::new(NoFiles),
-            super::Pairing {
+            Pairing {
                 tokens,
                 about: AboutApp {
                     platform: "linux".into(),
@@ -655,28 +671,43 @@ mod tests {
         )
     }
 
-    struct Fixture {
-        shell: Shell,
-        dir: tempfile::TempDir,
-    }
-
     impl Fixture {
-        /// A shell showing the server at `current`, saved as the one to use.
-        fn new(current: SocketAddr) -> Self {
+        /// One that knows no server yet.
+        fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let config = Store::open(dir.path().into());
-            config
-                .update(|config| config.server = Some(url(current)))
-                .unwrap();
-            let shell = shell(config, Arc::default(), Arc::default());
-            let upstream = Upstream::parse(&url(current)).unwrap();
-            let proxy = block(shell.proxy_for(&upstream)).unwrap();
-            shell.show(proxy);
-            Self { shell, dir }
+            let (tokens, refused) = (Arc::default(), Arc::default());
+            Self {
+                shell: shell(dir.path(), Arc::clone(&tokens), Arc::clone(&refused)),
+                dir,
+                tokens,
+                refused,
+            }
         }
 
-        fn saved_server(&self) -> Option<String> {
-            Store::open(self.dir.path().into()).get().server
+        /// One showing the server at `current`, saved as the one to use.
+        fn showing(current: SocketAddr) -> Self {
+            let fixture = Self::new();
+            let shell = &fixture.shell;
+            shell
+                .config
+                .update(|config| config.server = Some(url(current)))
+                .unwrap();
+            let upstream = Upstream::parse(&url(current)).unwrap();
+            shell.show(block(shell.proxy_for(&upstream)).unwrap());
+            fixture
+        }
+
+        /// A shell over the same settings, as after a restart.
+        fn restarted(&self) -> Shell {
+            shell(self.dir.path(), self.tokens.clone(), self.refused.clone())
+        }
+
+        fn settings(&self) -> crate::config::Config {
+            Store::open(self.dir.path().into()).get()
+        }
+
+        fn settings_text(&self) -> String {
+            std::fs::read_to_string(self.dir.path().join("config.json")).unwrap_or_default()
         }
 
         fn shown(&self) -> String {
@@ -704,16 +735,16 @@ mod tests {
     #[test]
     fn saves_a_new_server_once_it_answers() {
         let (old, new) = (server("200 OK"), server("200 OK"));
-        let fixture = Fixture::new(old);
+        let fixture = Fixture::showing(old);
         block(fixture.shell.switch(Some(url(new)), true)).unwrap();
-        assert_eq!(fixture.saved_server(), Some(url(new)));
+        assert_eq!(fixture.settings().server, Some(url(new)));
         assert_eq!(fixture.shown(), url(new));
     }
 
     #[test]
     fn a_launchs_server_opens_unchecked_and_unsaved() {
         let saved = server("200 OK");
-        let fixture = Fixture::new(saved);
+        let fixture = Fixture::showing(saved);
         // No /api/hello, as behind a login of its own.
         let guarded = server("401 Unauthorized");
         fixture
@@ -722,7 +753,7 @@ mod tests {
         block(fixture.shell.open(&url(guarded))).unwrap();
         assert_eq!(fixture.shown(), url(guarded));
         assert!(fixture.shell.problem().is_none());
-        assert_eq!(fixture.saved_server(), Some(url(saved)));
+        assert_eq!(fixture.settings().server, Some(url(saved)));
 
         let invalid = block(fixture.shell.open("not a :// url")).unwrap_err();
         assert_eq!(invalid.server.as_deref(), Some("not a :// url"));
@@ -732,7 +763,7 @@ mod tests {
     #[test]
     fn knows_the_server_it_shows() {
         let shown = server("200 OK");
-        let fixture = Fixture::new(shown);
+        let fixture = Fixture::showing(shown);
         assert!(fixture.shell.shows(&url(shown)));
         // The same server, written another way.
         assert!(fixture.shell.shows(&format!("http://{shown}")));
@@ -751,7 +782,7 @@ mod tests {
     #[test]
     fn keeps_the_old_server_when_the_new_one_fails() {
         let old = server("200 OK");
-        let fixture = Fixture::new(old);
+        let fixture = Fixture::showing(old);
         for bad in [
             url(closed()),
             url(server("404 Not Found")),
@@ -759,7 +790,8 @@ mod tests {
         ] {
             let problem = block(fixture.shell.switch(Some(bad.clone()), true)).unwrap_err();
             assert!(!problem.message.is_empty(), "{bad}");
-            assert_eq!(fixture.saved_server(), Some(url(old)), "{bad}");
+            assert_eq!(problem.server.as_deref(), Some(bad.as_str()));
+            assert_eq!(fixture.settings().server, Some(url(old)), "{bad}");
             assert_eq!(fixture.shown(), url(old), "{bad}");
             assert!(
                 fixture.shell.problem().is_none(),
@@ -773,7 +805,7 @@ mod tests {
     // keep bound then.)
     #[test]
     fn a_failed_retry_becomes_the_problem() {
-        let fixture = Fixture::new(closed());
+        let fixture = Fixture::showing(closed());
         let problem = block(fixture.shell.switch(None, true)).unwrap_err();
         assert_eq!(problem.title, "Can't connect to server");
         assert!(fixture.shell.problem().is_some());
@@ -782,13 +814,13 @@ mod tests {
     #[test]
     fn each_server_keeps_an_origin_of_its_own() {
         let (a, b) = (server("200 OK"), server("200 OK"));
-        let fixture = Fixture::new(a);
+        let fixture = Fixture::showing(a);
         let port_a = fixture.shell.current().unwrap().addr().port();
         let proxy_b = block(fixture.shell.switch(Some(url(b)), true)).unwrap();
         let port_b = proxy_b.addr().port();
         assert_ne!(port_a, port_b, "another server, another origin");
 
-        let ports = Store::open(fixture.dir.path().into()).get().ports;
+        let ports = fixture.settings().ports;
         assert_eq!(ports.get(&url(a)), Some(&port_a));
         assert_eq!(ports.get(&url(b)), Some(&port_b));
 
@@ -799,7 +831,7 @@ mod tests {
 
     #[test]
     fn only_the_proxies_pages_are_proxied() {
-        let fixture = Fixture::new(server("200 OK"));
+        let fixture = Fixture::showing(server("200 OK"));
         let proxy = fixture.shell.current().unwrap();
         let page = |s: &str| Url::parse(s).unwrap();
         assert!(
@@ -817,20 +849,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_refusal_names_the_address() {
-        let fixture = Fixture::new(server("200 OK"));
-        let typo = url(server("404 Not Found"));
-        let problem = block(fixture.shell.switch(Some(typo.clone()), true)).unwrap_err();
-        assert_eq!(problem.server.as_deref(), Some(typo.as_str()));
-        let invalid = block(fixture.shell.switch(Some("not a :// url".into()), true)).unwrap_err();
-        assert_eq!(invalid.server.as_deref(), Some("not a :// url"));
-    }
-
-    /// Sends `lines` to `proxy` as one request over a plain socket, and
-    /// returns the whole answer.
-    fn send(proxy: &Proxy, lines: &[String], body: &str) -> String {
+    /// Sends a request to `proxy` over a plain socket, and returns the whole
+    /// answer.
+    fn send(proxy: &Proxy, request: &str, headers: &[&str], body: &str) -> String {
         let mut stream = std::net::TcpStream::connect(proxy.addr()).unwrap();
+        let host = format!("Host: {}", proxy.addr());
+        let mut lines = vec![request, &host, "Connection: close"];
+        lines.extend(headers);
         let request = format!("{}\r\n\r\n{body}", lines.join("\r\n"));
         stream.write_all(request.as_bytes()).unwrap();
         let mut answer = String::new();
@@ -839,46 +864,33 @@ mod tests {
     }
 
     /// Opens `proxy`'s entry URL, as the window does, and returns the
-    /// cookie it gets: `name=value`.
+    /// `Cookie` header for what comes after.
     fn enter(proxy: &Proxy) -> String {
-        let addr = proxy.addr();
         let entry = proxy.entry_url();
         let entry = &entry[entry.find("/?k=").unwrap()..];
-        let answer = send(
-            proxy,
-            &[
-                format!("GET {entry} HTTP/1.1"),
-                format!("Host: {addr}"),
-                "Connection: close".to_owned(),
-            ],
-            "",
-        );
+        let answer = send(proxy, &format!("GET {entry} HTTP/1.1"), &[], "");
         let cookie = answer
             .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.eq_ignore_ascii_case("set-cookie")
-                    .then(|| value.trim().to_owned())
-            })
+            .filter_map(|line| line.split_once(": "))
+            .find(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+            .and_then(|(_, value)| value.split(';').next())
             .unwrap();
-        cookie.split(';').next().unwrap().to_owned()
+        format!("Cookie: {cookie}")
     }
 
-    /// Opens `proxy`'s entry URL, then loads its server's page through it, as
-    /// the window does, over plain sockets.
-    fn page_load(proxy: &Proxy) {
+    /// Asks for `path` through `proxy`, as a page of its UI would.
+    fn get(proxy: &Proxy, path: &str, headers: &[&str]) -> String {
         let cookie = enter(proxy);
-        send(
+        let headers = [&[cookie.as_str()], headers].concat();
+        send(proxy, &format!("GET {path} HTTP/1.1"), &headers, "")
+    }
+
+    /// Loads the server's page through `proxy`, as the window does.
+    fn page_load(proxy: &Proxy) {
+        get(
             proxy,
-            &[
-                "GET / HTTP/1.1".to_owned(),
-                format!("Host: {}", proxy.addr()),
-                format!("Cookie: {cookie}"),
-                "Sec-Fetch-Dest: document".to_owned(),
-                "Accept: text/html".to_owned(),
-                "Connection: close".to_owned(),
-            ],
-            "",
+            "/",
+            &["Sec-Fetch-Dest: document", "Accept: text/html"],
         );
     }
 
@@ -903,26 +915,12 @@ mod tests {
 
     impl PairingServer {
         fn start() -> Self {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = listener.local_addr().unwrap();
             let asked: Arc<Mutex<Vec<Asked>>> = Arc::default();
             let revoked: Arc<Mutex<Vec<String>>> = Arc::default();
             let (log, gone) = (asked.clone(), revoked.clone());
-            std::thread::spawn(move || {
-                for mut stream in listener.incoming().flatten() {
-                    let Some(request) = read_request(&mut stream) else {
-                        continue;
-                    };
-                    log.lock().unwrap().push(request.clone());
-                    let (status, body) = answer(&request, &gone.lock().unwrap());
-                    let answer = format!(
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
-                         Set-Cookie: coversync_session=1; Path=/; Max-Age=3600\r\n\
-                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(answer.as_bytes());
-                }
+            let addr = serve(move |request| {
+                log.lock().unwrap().push(request.clone());
+                answer(&request, &gone.lock().unwrap())
             });
             Self {
                 addr,
@@ -982,7 +980,6 @@ mod tests {
     }
 
     fn answer(request: &Asked, revoked: &[String]) -> (&'static str, String) {
-        let hello = r#"{"app":"coversync","name":"test","version":"0.1.0","api":["1"]}"#;
         let paired = |token: &str, scope: &str| {
             (
                 "200 OK",
@@ -990,7 +987,7 @@ mod tests {
             )
         };
         match request.path.as_str() {
-            "/api/hello" => ("200 OK", hello.to_owned()),
+            "/api/hello" => ("200 OK", HELLO.to_owned()),
             "/api/pair" => {
                 let sent: serde_json::Value =
                     serde_json::from_str(&request.body).unwrap_or_default();
@@ -1017,61 +1014,9 @@ mod tests {
                             .to_owned(),
                     )
                 }
-                _ => ("200 OK", hello.to_owned()),
+                _ => ("200 OK", HELLO.to_owned()),
             },
         }
-    }
-
-    /// A fixture whose shell can pair, with its keychain and what its
-    /// proxies reported as refused.
-    struct Pairing {
-        fixture: Fixture,
-        tokens: Arc<Memory>,
-        refused: Arc<Mutex<Vec<Upstream>>>,
-    }
-
-    impl Pairing {
-        fn new() -> Self {
-            let mut pairing = Self {
-                fixture: Fixture::new(server("200 OK")),
-                tokens: Arc::default(),
-                refused: Arc::default(),
-            };
-            pairing.fixture.shell = pairing.restarted();
-            pairing
-        }
-
-        /// A shell over the same settings, as after a restart.
-        fn restarted(&self) -> Shell {
-            let config = Store::open(self.fixture.dir.path().join("pairing"));
-            shell(config, self.tokens.clone(), self.refused.clone())
-        }
-
-        fn settings(&self) -> crate::config::Config {
-            Store::open(self.fixture.dir.path().join("pairing")).get()
-        }
-
-        fn settings_text(&self) -> String {
-            std::fs::read_to_string(self.fixture.dir.path().join("pairing").join("config.json"))
-                .unwrap_or_default()
-        }
-    }
-
-    /// Asks for `path` through `proxy`, as a page of its UI would, and
-    /// returns the answer's first line.
-    fn fetch(proxy: &Proxy, path: &str) -> String {
-        let cookie = enter(proxy);
-        let answer = send(
-            proxy,
-            &[
-                format!("GET {path} HTTP/1.1"),
-                format!("Host: {}", proxy.addr()),
-                format!("Cookie: {cookie}"),
-                "Connection: close".to_owned(),
-            ],
-            "",
-        );
-        answer.lines().next().unwrap_or_default().to_owned()
     }
 
     fn token_of(proxy: &Proxy) -> Option<String> {
@@ -1083,8 +1028,8 @@ mod tests {
     #[test]
     fn pairing_gets_a_token_keeps_it_in_the_keychain_and_sends_it() {
         let server = PairingServer::start();
-        let pairing = Pairing::new();
-        let shell = &pairing.fixture.shell;
+        let fixture = Fixture::new();
+        let shell = &fixture.shell;
 
         assert_eq!(
             block(shell.probe(&server.url())).unwrap(),
@@ -1106,8 +1051,8 @@ mod tests {
             })
         );
         // The token is in the keychain, under the server, and nowhere in the settings.
-        assert_eq!(pairing.tokens.servers(), [server.url()]);
-        let settings = pairing.settings();
+        assert_eq!(fixture.tokens.servers(), [server.url()]);
+        let settings = fixture.settings();
         assert_eq!(
             settings.server,
             Some(server.url()),
@@ -1120,10 +1065,10 @@ mod tests {
                 name: "Laptop".into()
             })
         );
-        assert!(!pairing.settings_text().contains("cst_"));
+        assert!(!fixture.settings_text().contains("cst_"));
         // It's the server shown, and its requests carry the token.
         assert_eq!(shell.current().unwrap().addr(), proxy.addr());
-        assert!(fetch(&proxy, "/api/status").contains("200"));
+        assert!(get(&proxy, "/api/status", &[]).starts_with("HTTP/1.1 200"));
         assert_eq!(
             server.asked("/api/status")[0].authorization.as_deref(),
             Some("Bearer cst_first")
@@ -1134,11 +1079,11 @@ mod tests {
     #[test]
     fn a_paired_server_opens_with_its_token_after_a_restart() {
         let server = PairingServer::start();
-        let pairing = Pairing::new();
-        block(pairing.fixture.shell.pair(&server.url(), "K7QM4ZTD")).unwrap();
+        let fixture = Fixture::new();
+        block(fixture.shell.pair(&server.url(), "K7QM4ZTD")).unwrap();
 
         for way in ["open", "switch"] {
-            let shell = pairing.restarted();
+            let shell = fixture.restarted();
             let proxy = match way {
                 "open" => block(shell.open(&server.url())),
                 _ => block(shell.switch(Some(server.url()), true)),
@@ -1147,25 +1092,25 @@ mod tests {
             assert_eq!(token_of(&proxy).as_deref(), Some("cst_first"), "{way}");
         }
         // A server it never paired with gets none.
-        let other = url(super::tests::server("200 OK"));
-        let proxy = block(pairing.restarted().open(&other)).unwrap();
+        let other = url(self::server("200 OK"));
+        let proxy = block(fixture.restarted().open(&other)).unwrap();
         assert_eq!(token_of(&proxy), None);
     }
 
     #[test]
     fn a_code_that_is_refused_changes_nothing() {
         let server = PairingServer::start();
-        let pairing = Pairing::new();
-        let shell = &pairing.fixture.shell;
-        let before = pairing.settings_text();
+        let fixture = Fixture::new();
+        let shell = &fixture.shell;
+        let before = fixture.settings_text();
 
         let refused = block(shell.pair(&server.url(), "00000000")).unwrap_err();
         assert_eq!(refused.title, "Couldn't pair with server");
         assert_eq!(refused.message, "That pairing code isn't right.");
         assert_eq!(refused.server, Some(server.url()));
 
-        assert!(pairing.tokens.servers().is_empty());
-        assert_eq!(pairing.settings_text(), before);
+        assert!(fixture.tokens.servers().is_empty());
+        assert_eq!(fixture.settings_text(), before);
         assert!(shell.current().is_none(), "nothing is shown that wasn't");
         assert!(shell.problem().is_none());
     }
@@ -1175,37 +1120,37 @@ mod tests {
     // keep bound then.)
     #[test]
     fn an_address_that_isnt_coversync_never_gets_the_code() {
-        let pairing = Pairing::new();
-        let shell = &pairing.fixture.shell;
+        let fixture = Fixture::new();
+        let shell = &fixture.shell;
         let refused = block(shell.pair(&url(closed()), "K7QM4ZTD")).unwrap_err();
         assert_eq!(refused.title, "Can't connect to server");
         let invalid = block(shell.pair("not a :// url", "K7QM4ZTD")).unwrap_err();
         assert_eq!(invalid.title, "Invalid server address");
-        assert!(pairing.tokens.servers().is_empty());
+        assert!(fixture.tokens.servers().is_empty());
     }
 
     #[test]
     fn without_a_keychain_no_code_is_spent() {
         let server = PairingServer::start();
-        let pairing = Pairing::new();
-        pairing
+        let fixture = Fixture::new();
+        fixture
             .tokens
             .fail_with(Some("This desktop has no keychain."));
-        let refused = block(pairing.fixture.shell.pair(&server.url(), "K7QM4ZTD")).unwrap_err();
+        let refused = block(fixture.shell.pair(&server.url(), "K7QM4ZTD")).unwrap_err();
         assert_eq!(refused.title, "Can't store device token");
         assert_eq!(refused.message, "This desktop has no keychain.");
         assert!(server.asked("/api/pair").is_empty(), "the code still works");
-        assert!(pairing.settings().paired.is_empty());
+        assert!(fixture.settings().paired.is_empty());
     }
 
     #[test]
     fn a_token_the_keychain_wont_take_isnt_used() {
         let server = PairingServer::start();
-        let pairing = Pairing::new();
-        pairing
+        let fixture = Fixture::new();
+        fixture
             .tokens
             .refuse_saves_with(Some("The keychain is full."));
-        let shell = &pairing.fixture.shell;
+        let shell = &fixture.shell;
         let refused = block(shell.pair(&server.url(), "K7QM4ZTD")).unwrap_err();
         assert_eq!(refused.title, "Couldn't save device token");
         assert!(
@@ -1214,30 +1159,30 @@ mod tests {
             refused.message
         );
         assert_eq!(refused.detail.as_deref(), Some("The keychain is full."));
-        assert!(pairing.settings().paired.is_empty());
+        assert!(fixture.settings().paired.is_empty());
         assert!(shell.current().is_none());
     }
 
     #[test]
     fn a_sync_only_code_isnt_kept() {
         let server = PairingServer::start();
-        let pairing = Pairing::new();
-        let refused = block(pairing.fixture.shell.pair(&server.url(), "SYNC0NLY")).unwrap_err();
+        let fixture = Fixture::new();
+        let refused = block(fixture.shell.pair(&server.url(), "SYNC0NLY")).unwrap_err();
         assert_eq!(refused.title, "Sync-only pairing code");
         assert!(
             refused.message.contains("\"Laptop\""),
             "{}",
             refused.message
         );
-        assert!(pairing.tokens.servers().is_empty());
-        assert!(pairing.settings().paired.is_empty());
+        assert!(fixture.tokens.servers().is_empty());
+        assert!(fixture.settings().paired.is_empty());
     }
 
     #[test]
     fn pairing_again_replaces_the_token_and_a_failed_try_keeps_it() {
         let server = PairingServer::start();
-        let pairing = Pairing::new();
-        let shell = &pairing.fixture.shell;
+        let fixture = Fixture::new();
+        let shell = &fixture.shell;
         let proxy = block(shell.pair(&server.url(), "K7QM4ZTD")).unwrap();
 
         // Looking at the address, or a wrong code, leaves the token in use.
@@ -1252,60 +1197,37 @@ mod tests {
             "the same proxy, so the same origin"
         );
         assert_eq!(token_of(&proxy).as_deref(), Some("cst_second"));
-        assert_eq!(pairing.tokens.servers(), [server.url()]);
+        assert_eq!(fixture.tokens.servers(), [server.url()]);
     }
 
     #[test]
     fn a_token_the_keychain_lost_unpairs_the_server() {
         let server = PairingServer::start();
-        let pairing = Pairing::new();
-        block(pairing.fixture.shell.pair(&server.url(), "K7QM4ZTD")).unwrap();
+        let fixture = Fixture::new();
+        block(fixture.shell.pair(&server.url(), "K7QM4ZTD")).unwrap();
         // A new keychain: nothing in it.
-        block(pairing.tokens.forget(&server.url())).unwrap();
+        block(fixture.tokens.forget(&server.url())).unwrap();
 
-        let proxy = block(pairing.restarted().open(&server.url())).unwrap();
+        let proxy = block(fixture.restarted().open(&server.url())).unwrap();
         assert_eq!(token_of(&proxy), None, "the server's own login shows");
-        assert!(pairing.settings().paired.is_empty());
-    }
-
-    #[test]
-    fn a_keychain_that_cant_be_read_is_a_problem_to_show() {
-        let server = PairingServer::start();
-        let pairing = Pairing::new();
-        block(pairing.fixture.shell.pair(&server.url(), "K7QM4ZTD")).unwrap();
-        pairing
-            .tokens
-            .fail_with(Some("The keychain wasn't unlocked."));
-
-        let shell = pairing.restarted();
-        let problem = block(shell.open(&server.url())).unwrap_err();
-        assert_eq!(problem.title, "Can't read device token");
-        assert_eq!(problem.server, Some(server.url()));
-        assert!(
-            pairing.settings().paired.contains_key(&server.url()),
-            "still paired"
-        );
-        // Unlocked: it opens.
-        pairing.tokens.fail_with(None);
-        assert_eq!(
-            token_of(&block(shell.open(&server.url())).unwrap()).as_deref(),
-            Some("cst_first")
-        );
+        assert!(fixture.settings().paired.is_empty());
     }
 
     #[test]
     fn a_pairing_whose_token_cant_be_had_leaves_ways_on() {
         let server = PairingServer::start();
-        let pairing = Pairing::new();
-        block(pairing.fixture.shell.pair(&server.url(), "K7QM4ZTD")).unwrap();
-        pairing
+        let fixture = Fixture::new();
+        block(fixture.shell.pair(&server.url(), "K7QM4ZTD")).unwrap();
+        fixture
             .tokens
             .fail_with(Some("The keychain wasn't unlocked."));
 
         // As at a start: nothing is shown, and the problem offers the
         // pairing form for the server it names.
-        let shell = pairing.restarted();
+        let shell = fixture.restarted();
         let problem = block(shell.open(&server.url())).unwrap_err();
+        assert_eq!(problem.title, "Can't read device token");
+        assert_eq!(problem.server, Some(server.url()));
         assert!(problem.pair);
         assert!(shell.current().is_none());
         assert_eq!(shell.remembered(), [server.url()], "it can be forgotten");
@@ -1313,39 +1235,40 @@ mod tests {
         // The server's own login, without the token.
         let proxy = block(shell.switch(Some(server.url()), false)).unwrap();
         assert_eq!(token_of(&proxy), None);
-        assert!(fetch(&proxy, "/api/status").contains("200"));
+        assert!(get(&proxy, "/api/status", &[]).starts_with("HTTP/1.1 200"));
         assert!(
-            pairing.settings().paired.contains_key(&server.url()),
+            fixture.settings().paired.contains_key(&server.url()),
             "still paired"
         );
 
-        // Or forgotten, as far as that goes without the keychain.
-        block(shell.forget_server(&server.url())).unwrap_err();
-        assert!(shell.remembered().is_empty());
+        // Or the keychain is unlocked after all.
+        fixture.tokens.fail_with(None);
+        let proxy = block(shell.open(&server.url())).unwrap();
+        assert_eq!(token_of(&proxy).as_deref(), Some("cst_first"));
     }
 
     #[test]
     fn a_token_the_server_refuses_is_forgotten_and_said() {
         let server = PairingServer::start();
-        let pairing = Pairing::new();
-        let shell = &pairing.fixture.shell;
+        let fixture = Fixture::new();
+        let shell = &fixture.shell;
         let proxy = block(shell.pair(&server.url(), "K7QM4ZTD")).unwrap();
 
         // The device is removed on the server: the page's next request is refused.
         server.revoke("cst_first");
-        assert!(fetch(&proxy, "/api/status").contains("401"));
-        let refused = pairing.refused.lock().unwrap().clone();
+        assert!(get(&proxy, "/api/status", &[]).starts_with("HTTP/1.1 401"));
+        let refused = fixture.refused.lock().unwrap().clone();
         assert_eq!(refused.len(), 1, "the proxy told the app");
 
         let problem = block(shell.rejected(refused[0].clone())).unwrap();
         assert_eq!(problem.title, "Device removed from server");
         assert_eq!(problem.server, Some(server.url()));
         assert_eq!(shell.problem().map(|p| p.title), Some(problem.title));
-        assert!(pairing.tokens.servers().is_empty());
-        assert!(pairing.settings().paired.is_empty());
+        assert!(fixture.tokens.servers().is_empty());
+        assert!(fixture.settings().paired.is_empty());
         assert_eq!(token_of(&proxy), None);
         assert_eq!(
-            pairing.settings().server,
+            fixture.settings().server,
             Some(server.url()),
             "still the server"
         );
@@ -1353,35 +1276,35 @@ mod tests {
         // The same refusal, heard again from another request: nothing more to do.
         assert!(block(shell.rejected(refused[0].clone())).is_none());
         // Signed in with the password instead, the page works.
-        assert!(fetch(&proxy, "/api/status").contains("200"));
+        assert!(get(&proxy, "/api/status", &[]).starts_with("HTTP/1.1 200"));
     }
 
     #[test]
     fn a_late_refusal_of_an_old_token_doesnt_undo_a_new_pairing() {
         let server = PairingServer::start();
-        let pairing = Pairing::new();
-        let shell = &pairing.fixture.shell;
+        let fixture = Fixture::new();
+        let shell = &fixture.shell;
         let proxy = block(shell.pair(&server.url(), "K7QM4ZTD")).unwrap();
         let old = proxy.upstream().unwrap();
         block(shell.pair(&server.url(), "K7QM-4ZTD")).unwrap();
 
         assert!(block(shell.rejected(old)).is_none());
         assert_eq!(token_of(&proxy).as_deref(), Some("cst_second"));
-        assert_eq!(pairing.tokens.servers(), [server.url()]);
+        assert_eq!(fixture.tokens.servers(), [server.url()]);
     }
 
     #[test]
     fn a_refusal_from_a_server_not_shown_stays_quiet() {
         let (a, b) = (PairingServer::start(), PairingServer::start());
-        let pairing = Pairing::new();
-        let shell = &pairing.fixture.shell;
+        let fixture = Fixture::new();
+        let shell = &fixture.shell;
         let proxy_a = block(shell.pair(&a.url(), "K7QM4ZTD")).unwrap();
         block(shell.switch(Some(b.url()), true)).unwrap();
 
         assert!(block(shell.rejected(proxy_a.upstream().unwrap())).is_none());
         assert!(shell.problem().is_none(), "B's page stays");
         assert!(
-            pairing.tokens.servers().is_empty(),
+            fixture.tokens.servers().is_empty(),
             "A's token is gone all the same"
         );
     }
@@ -1389,18 +1312,18 @@ mod tests {
     #[test]
     fn forgetting_a_server_removes_its_token_cookies_and_port() {
         let (a, b) = (PairingServer::start(), PairingServer::start());
-        let pairing = Pairing::new();
-        let shell = &pairing.fixture.shell;
+        let fixture = Fixture::new();
+        let shell = &fixture.shell;
         block(shell.pair(&b.url(), "K7QM4ZTD")).unwrap();
         let proxy = block(shell.pair(&a.url(), "K7QM4ZTD")).unwrap();
-        fetch(&proxy, "/api/status");
+        get(&proxy, "/api/status", &[]);
         assert_eq!(shell.cookies.servers(), [a.url()]);
 
         // Whatever was wrong with it is said no more once it's forgotten.
         shell.set_problem(Some(Problem::removed(&proxy.upstream().unwrap())));
         block(shell.forget_server(&a.url())).unwrap();
-        assert_eq!(pairing.tokens.servers(), [b.url()], "B keeps its own");
-        let settings = pairing.settings();
+        assert_eq!(fixture.tokens.servers(), [b.url()], "B keeps its own");
+        let settings = fixture.settings();
         assert_eq!(settings.server, None);
         assert!(!settings.paired.contains_key(&a.url()));
         assert!(!settings.ports.contains_key(&a.url()));
@@ -1424,10 +1347,10 @@ mod tests {
     #[test]
     fn forgetting_goes_as_far_as_it_can_without_the_keychain() {
         let server = PairingServer::start();
-        let pairing = Pairing::new();
-        let shell = &pairing.fixture.shell;
+        let fixture = Fixture::new();
+        let shell = &fixture.shell;
         block(shell.pair(&server.url(), "K7QM4ZTD")).unwrap();
-        pairing
+        fixture
             .tokens
             .fail_with(Some("The keychain wasn't unlocked."));
 
@@ -1440,28 +1363,27 @@ mod tests {
             problem.detail.as_deref(),
             Some("The keychain wasn't unlocked.")
         );
-        assert!(pairing.settings().paired.is_empty());
-        assert_eq!(pairing.settings().server, None);
+        assert!(fixture.settings().paired.is_empty());
+        assert_eq!(fixture.settings().server, None);
+        assert!(shell.remembered().is_empty());
     }
 
     #[test]
     fn every_servers_proxy_answers_the_apps_commands() {
         let (a, b) = (server("200 OK"), server("200 OK"));
-        let fixture = Fixture::new(a);
+        let fixture = Fixture::showing(a);
         for addr in [a, b] {
             let proxy = block(fixture.shell.switch(Some(url(addr)), true)).unwrap();
             let cookie = enter(&proxy);
             let answer = send(
                 &proxy,
+                "POST /__coversync-app/v1/capabilities HTTP/1.1",
                 &[
-                    "POST /__coversync-app/v1/capabilities HTTP/1.1".to_owned(),
-                    format!("Host: {}", proxy.addr()),
-                    format!("Cookie: {cookie}"),
-                    format!("Origin: {}", proxy.origin()),
-                    "Sec-Fetch-Site: same-origin".to_owned(),
-                    "Content-Type: application/json".to_owned(),
-                    "Content-Length: 2".to_owned(),
-                    "Connection: close".to_owned(),
+                    &cookie,
+                    &format!("Origin: {}", proxy.origin()),
+                    "Sec-Fetch-Site: same-origin",
+                    "Content-Type: application/json",
+                    "Content-Length: 2",
                 ],
                 "{}",
             );
@@ -1481,7 +1403,7 @@ mod tests {
     fn only_the_shown_server_reaches_the_window() {
         // A is down; B is up.
         let (a, b) = (closed(), server("200 OK"));
-        let fixture = Fixture::new(a);
+        let fixture = Fixture::showing(a);
         let proxy_a = fixture.shell.current().unwrap();
         let reports_of_a = || {
             REPORTS
