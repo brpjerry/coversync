@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use coversync_desktop_core::tokens::Tokens;
 use coversync_proxy::Token;
 use coversync_replica::{
     AutoSync, CancellationToken, Engine, Error, FsStorage, Observer, Options, Outcome, Phase,
@@ -35,7 +36,6 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use crate::system::{Conditions, System};
-use crate::tokens::Source;
 
 /// How often a sync folder that's missing or emptied is looked at again.
 pub const LOOK_AGAIN: Duration = Duration::from_secs(30);
@@ -48,7 +48,8 @@ pub struct Settings {
     pub server: String,
     /// The folder the copy is in.
     pub root: PathBuf,
-    pub tokens: Source,
+    /// Where the desktop app keeps this computer's token for each server.
+    pub tokens: Arc<dyn Tokens>,
     /// Where the agent remembers that the folder has held its marker
     /// ([`crate::config::state_file`]); nowhere, in tests.
     pub state_file: Option<PathBuf>,
@@ -71,12 +72,11 @@ impl fmt::Display for Stop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Stop::NotPaired => f.write_str(
-                "This device isn't paired with the server. Pair it in the coversync app or run \
-                 `coversync pair`.",
+                "This device isn't paired with the server. Pair it in the coversync app.",
             ),
             Stop::Refused => f.write_str(
                 "The server rejected this device's token. The device may have been removed in \
-                 Sync setup. Pair again in the coversync app or with `coversync pair`.",
+                 Sync setup. Pair it again in the coversync app.",
             ),
             Stop::Setup(why) => f.write_str(why),
         }
@@ -849,7 +849,7 @@ mod tests {
         let settings = |server: &str, root: &str| Settings {
             server: server.into(),
             root: root.into(),
-            tokens: Source::Keychain,
+            tokens: Arc::new(coversync_desktop_core::tokens::Memory::default()),
             state_file: Some(dir.join("state/sync-state.json")),
             look_again: LOOK_AGAIN,
         };
@@ -877,7 +877,7 @@ mod tests {
         let settings = Settings {
             server: "https://a/".into(),
             root: "/music".into(),
-            tokens: Source::Keychain,
+            tokens: Arc::new(coversync_desktop_core::tokens::Memory::default()),
             state_file: None,
             look_again: LOOK_AGAIN,
         };

@@ -1066,30 +1066,31 @@ and the `coversync-agent` package bundles it with a systemd user unit:
 
 ```sh
 sudo pacman -U coversync-agent-0.2.3-1-x86_64.pkg.tar.zst
+```
+
+Pair the computer in the [desktop app](#desktop-app), then pick a folder on its
+settings page and enable **Sync this device**. The same in a terminal:
+
+```sh
 coversync setup --server https://n5pro.internal/coversync --root ~/Music/Library
 systemctl --user enable --now coversync-agent
 systemctl --user status coversync-agent    # what it's doing, in a line
 ```
 
-If you use the [desktop app](#desktop-app), you can replace the last three
-commands with its settings page: pick the folder there and enable **Sync this
-device**.
-
-- **Pairing.** A computer already paired in the desktop app needs no extra
-  setup: the agent reuses the app's keychain token so the computer appears as a
-  single device in Sync setup. Without the desktop app, `coversync pair <server>
-  <code>` pairs using a code from **Add device** and stores the token in the
-  keychain—or, with `--token-file`, in a user-only file on machines without a
-  keychain. If the desktop app is open, pair inside its window instead: because
-  they share the keychain token, `coversync pair` waits until the app closes.
-  Token files are tied to a single server: running `coversync setup --server`
-  for a different server stops using the old token file, and `coversync run
-  --server` refuses to send it to another server.
-- **Local configuration** stores the server URL, sync folder path, and optional
-  token file path in `~/.config/io.github.brpjerry.coversync/sync.json`, which
-  `coversync setup` reads and updates. The folder path is never sent to the
-  server. All other sync options live in the device's settings in the server's
-  Sync setup.
+- **Pairing** is done in the [desktop app](#desktop-app), with a code from **Add
+  device**, and kept in the computer's keychain. The agent uses the app's
+  pairing, so the computer appears as a single device in Sync setup. A computer
+  without the desktop app or without a keychain can't be paired. Tokens are kept
+  by server address, so one server's is never sent to another. If you used
+  `coversync pair` with version 0.2.3 or older, a token in the keychain goes on
+  working. With a token file, the agent stops and asks you to pair in the app: to
+  keep the device's sync settings, choose **Replace an existing device** and
+  **Manage and sync** in Add device.
+- **Local configuration** stores the server URL and sync folder path in
+  `~/.config/io.github.brpjerry.coversync/sync.json`, which `coversync setup`
+  reads and updates. The folder path is never sent to the server. All other sync
+  options live in the device's settings in the server's Sync setup. To try other
+  settings, stop the agent and run `coversync --config other.json run`.
 - **When it syncs.** The agent holds the server's event stream open and syncs
   once the Library has been idle for the device's quiet period, immediately on
   **Sync now**, on startup, and on system wake. It also polls the server hourly
@@ -1116,7 +1117,8 @@ device**.
   **Sync now** will populate it.
 - **A rejected token** (when the device is removed) causes the agent
   to exit with status 3, preventing systemd from restarting it; re-pair and then
-  start the unit again. Exit status 2 means sync hasn't been configured yet.
+  start the unit again. Exit status 2 means the settings lack something or
+  still name a token file.
 
 ## Android app
 
