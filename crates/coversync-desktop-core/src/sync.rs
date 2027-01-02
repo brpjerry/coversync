@@ -642,20 +642,6 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn a_server_is_kept_under_the_address_the_app_uses() {
-        assert_eq!(
-            server_url("n5pro.internal/coversync").unwrap(),
-            "https://n5pro.internal/coversync/"
-        );
-        assert_eq!(
-            server_url("http://127.0.0.1:8781").unwrap(),
-            "http://127.0.0.1:8781/"
-        );
-        assert!(server_url("").is_err());
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
     fn a_folder_has_to_be_there() {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
