@@ -93,7 +93,7 @@ package_coversync-agent() {
 
 package_coversync-desktop() {
   pkgdesc="Desktop app for managing a coversync server's music library"
-  depends=('glibc' 'hicolor-icon-theme' 'libgcc' 'libstdc++' 'qt6-base' 'qt6-declarative' 'qt6-webengine>=6.9')
+  depends=('glibc' 'hicolor-icon-theme' 'libgcc' 'libstdc++' 'qt6-base' 'qt6-declarative' 'qt6-webengine>=6.11')
   optdepends=('coversync-agent: keeping a copy of the Library on this computer'
               'org.freedesktop.secrets: a keychain, needed to pair with a server'
               "xdg-desktop-portal: the desktop's light or dark preference and file chooser")

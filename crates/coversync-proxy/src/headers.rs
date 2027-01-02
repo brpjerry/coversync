@@ -71,8 +71,8 @@ pub(crate) fn from_upstream(headers: &mut HeaderMap, local_origin: &str, upstrea
     headers.insert(SERVER, server);
     // Only the proxy says the app is there (on `/api/hello`).
     headers.remove(crate::app::HEADER);
-    // The server's own absolute URLs ("https://n5pro.internal/…" or
-    // "//n5pro.internal/…") would take the window out of the proxy.
+    // The server's own absolute URLs ("https://music.example/…" or
+    // "//music.example/…") would take the window out of the proxy.
     if let Some(location) = headers.get(LOCATION).and_then(|l| l.to_str().ok())
         && let Some(rest) = upstream.own_location(location)
         && let Ok(value) = HeaderValue::from_str(&format!("{local_origin}{rest}"))

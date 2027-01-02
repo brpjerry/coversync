@@ -5,7 +5,7 @@
 //! request to the server:
 //!
 //! - Bodies stream both ways as they arrive: nothing is held in memory whole.
-//! - Paths stay the same. A server at `https://n5pro.internal/coversync/` is
+//! - Paths stay the same. A server at `https://music.example/coversync/` is
 //!   served at `http://127.0.0.1:<port>/coversync/`, where a UI built with
 //!   `BASE_PATH=/coversync` expects to be.
 //! - The servers' session cookies stay in the proxy ([`Cookies`]), apart for

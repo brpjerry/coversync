@@ -133,18 +133,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("cookies.json");
         let saved = r#"{
-  "https://n5pro.internal": [
+  "https://music.example": [
     {
       "raw_cookie": "coversync_session=s3cr-t_; HttpOnly; SameSite=Lax; Secure; Path=/coversync/; Max-Age=34560000",
       "path": ["/coversync/", true],
-      "domain": {"HostOnly": "n5pro.internal"},
+      "domain": {"HostOnly": "music.example"},
       "expires": {"AtUtc": "2028-01-31T07:49:44Z"}
     }
   ]
 }"#;
         fs::write(&file, saved).unwrap();
         let jar = Cookies::open(file.clone());
-        let server = "https://n5pro.internal/coversync/";
+        let server = "https://music.example/coversync/";
         assert_eq!(jar.header(server).unwrap(), "coversync_session=s3cr-t_");
         assert_eq!(jar.servers(), [server]);
 

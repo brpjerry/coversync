@@ -7,7 +7,7 @@ use url::Url;
 
 /// A coversync server: its origin and the path prefix it serves the UI under.
 ///
-/// `https://n5pro.internal/coversync/` has the origin `https://n5pro.internal`
+/// `https://music.example/coversync/` has the origin `https://music.example`
 /// and the prefix `/coversync`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Upstream {
@@ -31,7 +31,7 @@ impl fmt::Display for UpstreamError {
 impl std::error::Error for UpstreamError {}
 
 impl Upstream {
-    /// Reads a server URL such as `https://n5pro.internal/coversync/`. Without
+    /// Reads a server URL such as `https://music.example/coversync/`. Without
     /// a scheme, `https://` is assumed.
     ///
     /// It's read the way a browser reads it, so the prefix is the path the
@@ -86,12 +86,12 @@ impl Upstream {
         self
     }
 
-    /// The server's URL, normalized: `https://n5pro.internal/coversync/`.
+    /// The server's URL, normalized: `https://music.example/coversync/`.
     pub fn url(&self) -> String {
         format!("{}{}/", self.origin, self.prefix)
     }
 
-    /// `https://n5pro.internal`, without the scheme's default port.
+    /// `https://music.example`, without the scheme's default port.
     pub fn origin(&self) -> &str {
         &self.origin
     }
@@ -166,10 +166,10 @@ mod tests {
 
     #[test]
     fn reads_the_origin_and_prefix() {
-        let up_ = up("https://n5pro.internal/coversync/");
-        assert_eq!(up_.origin(), "https://n5pro.internal");
+        let up_ = up("https://music.example/coversync/");
+        assert_eq!(up_.origin(), "https://music.example");
         assert_eq!(up_.prefix(), "/coversync");
-        assert_eq!(up_.url(), "https://n5pro.internal/coversync/");
+        assert_eq!(up_.url(), "https://music.example/coversync/");
 
         let local = up("http://127.0.0.1:8770");
         assert_eq!(local.origin(), "http://127.0.0.1:8770");
@@ -180,13 +180,13 @@ mod tests {
     #[test]
     fn reads_it_as_a_browser_does() {
         assert_eq!(
-            up("  N5Pro.Internal/coversync ").url(),
-            "https://n5pro.internal/coversync/"
+            up("  Music.Example/coversync ").url(),
+            "https://music.example/coversync/"
         );
         // A default port goes; another stays.
         assert_eq!(
-            up("https://n5pro.internal:443/coversync/").origin(),
-            "https://n5pro.internal"
+            up("https://music.example:443/coversync/").origin(),
+            "https://music.example"
         );
         assert_eq!(up("http://host:80/").origin(), "http://host");
         assert_eq!(up("https://host:8443/").origin(), "https://host:8443");
@@ -215,10 +215,10 @@ mod tests {
     fn refuses_what_it_cant_use() {
         for url in [
             "",
-            "ftp://n5pro.internal/",
-            "https://user:pw@n5pro.internal/",
-            "https://n5pro.internal/coversync/?x=1",
-            "https://n5pro.internal/coversync/#x",
+            "ftp://music.example/",
+            "https://user:pw@music.example/",
+            "https://music.example/coversync/?x=1",
+            "https://music.example/coversync/#x",
             "https://",
             "https://exa mple/",
         ] {
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn serves_only_paths_under_the_prefix() {
-        let up_ = up("https://n5pro.internal/coversync/");
+        let up_ = up("https://music.example/coversync/");
         assert!(up_.serves("/coversync"));
         assert!(up_.serves("/coversync/"));
         assert!(up_.serves("/coversync/api/status"));
@@ -236,37 +236,37 @@ mod tests {
         assert!(!up_.serves("/"));
         assert!(!up_.serves("/favicon.ico"));
 
-        let root = up("https://n5pro.internal/");
+        let root = up("https://music.example/");
         assert!(root.serves("/"));
         assert!(root.serves("/api/status"));
     }
 
     #[test]
     fn knows_its_own_locations() {
-        let up_ = up("https://n5pro.internal/coversync/");
+        let up_ = up("https://music.example/coversync/");
         let own = |l| up_.own_location(l);
         assert_eq!(
-            own("https://n5pro.internal/coversync/?a=1").as_deref(),
+            own("https://music.example/coversync/?a=1").as_deref(),
             Some("/coversync/?a=1")
         );
         assert_eq!(
-            own("https://n5pro.internal:443/coversync/").as_deref(),
+            own("https://music.example:443/coversync/").as_deref(),
             Some("/coversync/")
         );
         assert_eq!(
-            own("//n5pro.internal/coversync/").as_deref(),
+            own("//music.example/coversync/").as_deref(),
             Some("/coversync/")
         );
         assert_eq!(own("//elsewhere/coversync/"), None);
         assert_eq!(
-            own("http://n5pro.internal/coversync/"),
+            own("http://music.example/coversync/"),
             None,
             "another scheme"
         );
-        assert_eq!(own("https://n5pro.internal:8443/"), None, "another port");
+        assert_eq!(own("https://music.example:8443/"), None, "another port");
         assert_eq!(own("/coversync/"), None, "relative: left as it is");
         assert_eq!(
-            own("login?next=https://n5pro.internal/coversync/"),
+            own("login?next=https://music.example/coversync/"),
             None,
             "a URL in the query doesn't make it absolute"
         );
@@ -274,21 +274,21 @@ mod tests {
 
     #[test]
     fn tells_where_redirects_lead() {
-        let up_ = up("http://n5pro.internal/coversync/");
+        let up_ = up("http://music.example/coversync/");
         let from = Url::parse(&up_.url()).unwrap();
         assert_eq!(up_.keeps_server(&from, "/coversync/login"), Ok(()));
         assert_eq!(
-            up_.keeps_server(&from, "//n5pro.internal/coversync/x"),
+            up_.keeps_server(&from, "//music.example/coversync/x"),
             Ok(())
         );
         assert_eq!(
             up_.keeps_server(&from, "/elsewhere/"),
-            Err("http://n5pro.internal/elsewhere/".to_owned()),
+            Err("http://music.example/elsewhere/".to_owned()),
             "the same origin, outside the prefix"
         );
         assert_eq!(
-            up_.keeps_server(&from, "https://n5pro.internal/coversync/"),
-            Err("https://n5pro.internal/coversync/".to_owned())
+            up_.keeps_server(&from, "https://music.example/coversync/"),
+            Err("https://music.example/coversync/".to_owned())
         );
     }
 }
